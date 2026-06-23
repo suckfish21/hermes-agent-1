@@ -46,7 +46,7 @@ def _make_runner(adapter):
 def _create_completed_subscription(summary="done once"):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="notify once", assignee="worker")
+        tid = kb.create_task(conn, title="notify once", assignee="worker", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
         kb.complete_task(conn, tid, summary=summary)
         return tid
@@ -128,7 +128,7 @@ def test_kanban_db_path_is_test_isolated_from_real_home():
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
     finally:
         conn.close()
@@ -191,7 +191,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="cycle test", assignee="worker")
+        tid = kb.create_task(conn, title="cycle test", assignee="worker", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
         # First crash — fired by the dispatcher when the worker PID dies.
         kb._append_event(conn, tid, kind="crashed")

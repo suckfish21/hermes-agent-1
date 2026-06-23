@@ -596,6 +596,22 @@ class CreateTaskBody(BaseModel):
 
 @router.post("/tasks")
 def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
+    # Phantom-task guard (Kanban flood 2026-06-23). create_task() also
+    # rejects empty body at the API layer; this is the HTTP-side precheck
+    # so dashboard clients get a clean 422 instead of a 500. Wave 1 flood
+    # rows had ``body IS NULL``; wave 2-4 had ``body=''``. Both are
+    # blocked here AND at create_task().
+    if payload.body is None or not str(payload.body).strip():
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "body is required and must be non-empty; phantom tasks "
+                "with empty body flooded the kanban on 2026-06-23. "
+                "Pass a description (e.g. a goal, acceptance criteria, a "
+                "reproduction). Use body='(no body)' if you truly have "
+                "nothing to say."
+            ),
+        )
     board = _resolve_board(board)
     conn = _conn(board=board)
     try:

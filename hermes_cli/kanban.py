@@ -1303,6 +1303,20 @@ def _cmd_assignees(args: argparse.Namespace) -> int:
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
+    # Phantom-task guard (Kanban flood 2026-06-23). create_task() also
+    # rejects empty body at the API layer; this is the CLI-side precheck
+    # so the user gets a clean stderr message instead of a Python
+    # traceback. Wave 1 flood rows had ``body IS NULL``; wave 2-4 had
+    # ``body=''``. Both are blocked here AND at create_task().
+    if args.body is None or not str(args.body).strip():
+        print(
+            "kanban: --body is required and must be non-empty; "
+            "phantom tasks with empty body flooded the kanban on 2026-06-23. "
+            "Pass a description (e.g. a goal, acceptance criteria, a reproduction). "
+            "Use --body '(no body)' if you truly have nothing to say.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
         branch_name = _parse_branch_flag(getattr(args, "branch", None))

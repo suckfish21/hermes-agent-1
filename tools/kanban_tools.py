@@ -736,7 +736,21 @@ def _handle_create(args: dict, **kw) -> str:
             "assignee is required — name the profile that should execute this "
             "task (the dispatcher will only spawn tasks with an assignee)"
         )
+    # Phantom-task guard (Kanban flood 2026-06-23). create_task() also
+    # rejects empty body / created_by at the API layer; this is the
+    # tool-side precheck so the caller gets a tool_error (not a 500) when
+    # they forget to describe the work. Wave 1 flood rows had ``body IS
+    # NULL``; wave 2-4 had ``body=''`` AND ``created_by=''`` — both are
+    # blocked here AND at create_task() defense-in-depth.
     body = args.get("body")
+    if body is None or not str(body).strip():
+        return tool_error(
+            "body is required and must be non-empty; phantom tasks with "
+            "empty body flooded the kanban on 2026-06-23. Pass a real "
+            "task description (e.g. a goal, an acceptance criterion, a "
+            "reproduction). Use \"(no body)\" if you truly have nothing "
+            "to say — at least that proves intent."
+        )
     parents = args.get("parents") or []
     tenant = args.get("tenant") or os.environ.get("HERMES_TENANT")
     # Stamp the originating session id when the agent loop runs under

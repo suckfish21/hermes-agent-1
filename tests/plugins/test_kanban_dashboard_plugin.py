@@ -91,8 +91,7 @@ def test_create_task_appears_on_board(client):
             "title": "Research LLM caching",
             "assignee": "researcher",
             "priority": 3,
-            "tenant": "acme",
-        },
+            "tenant": "acme","body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     task = r.json()["task"]
@@ -119,7 +118,7 @@ def test_scheduled_tasks_have_their_own_column_not_todo(client):
 
     task = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "wait for indexed data", "assignee": "ops"},
+        json={"title": "wait for indexed data", "assignee": "ops", "body": "(test body)"},
     ).json()["task"]
 
     conn = kb.connect()
@@ -140,8 +139,8 @@ def test_scheduled_tasks_have_their_own_column_not_todo(client):
 
 
 def test_tenant_filter(client):
-    client.post("/api/plugins/kanban/tasks", json={"title": "A", "tenant": "t1"})
-    client.post("/api/plugins/kanban/tasks", json={"title": "B", "tenant": "t2"})
+    client.post("/api/plugins/kanban/tasks", json={"title": "A", "tenant": "t1", "body": "(test body)"})
+    client.post("/api/plugins/kanban/tasks", json={"title": "B", "tenant": "t2", "body": "(test body)"})
 
     r = client.get("/api/plugins/kanban/board?tenant=t1")
     counts = {c["name"]: len(c["tasks"]) for c in r.json()["columns"]}
@@ -162,13 +161,13 @@ def test_board_query_param_default_overrides_current_board_pointer(client):
     """
     default_task = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "default-only"},
+        json={"title": "default-only", "body": "(test body)"},
     ).json()["task"]
 
     kb.create_board("other")
     other_conn = kb.connect(board="other")
     try:
-        kb.create_task(other_conn, title="other-only")
+        kb.create_task(other_conn, title="other-only", body='(test body)', created_by='test')
     finally:
         other_conn.close()
 
@@ -254,11 +253,11 @@ def test_dashboard_initial_board_uses_backend_current_when_unpinned():
 
 def test_task_detail_includes_links_and_events(client):
     parent = client.post(
-        "/api/plugins/kanban/tasks", json={"title": "parent"},
+        "/api/plugins/kanban/tasks", json={"title": "parent", "body": "(test body)"},
     ).json()["task"]
     child = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "child", "parents": [parent["id"]]},
+        json={"title": "child", "parents": [parent["id"]], "body": "(test body)"},
     ).json()["task"]
     assert child["status"] == "todo"  # parent not done yet
 
@@ -288,10 +287,10 @@ def test_task_detail_404_on_unknown(client):
 
 
 def test_patch_status_complete(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "done", "result": "shipped"},
+        json={"status": "done", "result": "shipped", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "done"
@@ -305,27 +304,27 @@ def test_patch_status_complete(client):
 
 
 def test_patch_block_then_unblock(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "blocked", "block_reason": "need input"},
+        json={"status": "blocked", "block_reason": "need input", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "blocked"
 
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "ready"},
+        json={"status": "ready", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "ready"
 
 
 def test_patch_schedule_then_unblock(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "scheduled", "block_reason": "run tomorrow"},
+        json={"status": "scheduled", "block_reason": "run tomorrow", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "scheduled"
@@ -337,7 +336,7 @@ def test_patch_schedule_then_unblock(client):
 
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "ready"},
+        json={"status": "ready", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "ready"
@@ -349,17 +348,17 @@ def test_patch_drag_drop_move_todo_to_ready(client):
 
     Promoting a child whose parent is not done is rejected (409).
     Promoting a child whose parent IS done is accepted (200)."""
-    parent = client.post("/api/plugins/kanban/tasks", json={"title": "p"}).json()["task"]
+    parent = client.post("/api/plugins/kanban/tasks", json={"title": "p", "body": "(test body)"}).json()["task"]
     child = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "c", "parents": [parent["id"]]},
+        json={"title": "c", "parents": [parent["id"]], "body": "(test body)"},
     ).json()["task"]
     assert child["status"] == "todo"
 
     # Rejected: parent not done yet.
     r = client.patch(
         f"/api/plugins/kanban/tasks/{child['id']}",
-        json={"status": "ready"},
+        json={"status": "ready", "body": "(test body)"},
     )
     assert r.status_code == 409
 
@@ -378,7 +377,7 @@ def test_patch_drag_drop_move_todo_to_ready(client):
     # Complete the parent.
     r = client.patch(
         f"/api/plugins/kanban/tasks/{parent['id']}",
-        json={"status": "done"},
+        json={"status": "done", "body": "(test body)"},
     )
     assert r.status_code == 200
 
@@ -394,16 +393,16 @@ def test_reopening_parent_demotes_ready_child(client):
     should not keep showing a stale child as ready after an operator drags
     its parent back out of done for more work.
     """
-    parent = client.post("/api/plugins/kanban/tasks", json={"title": "p"}).json()["task"]
+    parent = client.post("/api/plugins/kanban/tasks", json={"title": "p", "body": "(test body)"}).json()["task"]
     child = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "c", "parents": [parent["id"]]},
+        json={"title": "c", "parents": [parent["id"]], "body": "(test body)"},
     ).json()["task"]
     assert child["status"] == "todo"
 
     r = client.patch(
         f"/api/plugins/kanban/tasks/{parent['id']}",
-        json={"status": "done"},
+        json={"status": "done", "body": "(test body)"},
     )
     assert r.status_code == 200
 
@@ -414,7 +413,7 @@ def test_reopening_parent_demotes_ready_child(client):
 
     r = client.patch(
         f"/api/plugins/kanban/tasks/{parent['id']}",
-        json={"status": "todo"},
+        json={"status": "todo", "body": "(test body)"},
     )
     assert r.status_code == 200
 
@@ -427,21 +426,21 @@ def test_reopening_parent_demotes_ready_child(client):
 def test_patch_reassign(client):
     t = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "x", "assignee": "a"},
+        json={"title": "x", "assignee": "a", "body": "(test body)"},
     ).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"assignee": "b"},
+        json={"assignee": "b", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["assignee"] == "b"
 
 
 def test_patch_priority_and_edit(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"priority": 5, "title": "renamed"},
+        json={"priority": 5, "title": "renamed", "body": "(test body)"},
     )
     assert r.status_code == 200
     data = r.json()["task"]
@@ -450,10 +449,10 @@ def test_patch_priority_and_edit(client):
 
 
 def test_patch_invalid_status(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "banana"},
+        json={"status": "banana", "body": "(test body)"},
     )
     assert r.status_code == 400
 
@@ -467,10 +466,10 @@ def test_patch_status_running_rejected(client):
     creates orphaned 'running' tasks with no run row or claim, which
     violate the board's run-history invariants. See issue #19535.
     """
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.patch(
         f"/api/plugins/kanban/tasks/{t['id']}",
-        json={"status": "running"},
+        json={"status": "running", "body": "(test body)"},
     )
     assert r.status_code == 400
     assert "running" in r.json()["detail"]
@@ -490,7 +489,7 @@ def test_patch_status_running_rejected(client):
 # ---------------------------------------------------------------------------
 
 def test_delete_task(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete", "body": "(test body)"}).json()["task"]
     r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
     assert r.status_code == 200
     assert r.json()["deleted"] is True
@@ -518,7 +517,7 @@ def test_delete_task_not_found(client):
 
 
 def test_add_comment(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/comments",
         json={"body": "how's progress?", "author": "teknium"},
@@ -533,7 +532,7 @@ def test_add_comment(client):
 
 
 def test_add_comment_empty_rejected(client):
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/comments",
         json={"body": "   "},
@@ -542,12 +541,12 @@ def test_add_comment_empty_rejected(client):
 
 
 def test_add_link_and_delete_link(client):
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    b = client.post("/api/plugins/kanban/tasks", json={"title": "b", "body": "(test body)"}).json()["task"]
 
     r = client.post(
         "/api/plugins/kanban/links",
-        json={"parent_id": a["id"], "child_id": b["id"]},
+        json={"parent_id": a["id"], "child_id": b["id"], "body": "(test body)"},
     )
     assert r.status_code == 200
 
@@ -563,15 +562,15 @@ def test_add_link_and_delete_link(client):
 
 
 def test_add_link_cycle_rejected(client):
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    b = client.post("/api/plugins/kanban/tasks", json={"title": "b", "body": "(test body)"}).json()["task"]
     client.post(
         "/api/plugins/kanban/links",
-        json={"parent_id": a["id"], "child_id": b["id"]},
+        json={"parent_id": a["id"], "child_id": b["id"], "body": "(test body)"},
     )
     r = client.post(
         "/api/plugins/kanban/links",
-        json={"parent_id": b["id"], "child_id": a["id"]},
+        json={"parent_id": b["id"], "child_id": a["id"], "body": "(test body)"},
     )
     assert r.status_code == 400
 
@@ -584,7 +583,7 @@ def test_add_link_cycle_rejected(client):
 def test_dispatch_dry_run(client):
     client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "work", "assignee": "researcher"},
+        json={"title": "work", "assignee": "researcher", "body": "(test body)"},
     )
     r = client.post("/api/plugins/kanban/dispatch?dry_run=true&max=4")
     assert r.status_code == 200
@@ -601,7 +600,7 @@ def test_dispatch_dry_run(client):
 def test_create_triage_lands_in_triage_column(client):
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "rough idea, spec me", "triage": True},
+        json={"title": "rough idea, spec me", "triage": True, "body": "(test body)"},
     )
     assert r.status_code == 200
     task = r.json()["task"]
@@ -617,7 +616,7 @@ def test_triage_task_not_promoted_to_ready(client):
     """Triage tasks must stay in triage even when they have no parents."""
     client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "must stay put", "triage": True},
+        json={"title": "must stay put", "triage": True, "body": "(test body)"},
     )
     # Run the dispatcher — it should NOT promote the triage task.
     client.post("/api/plugins/kanban/dispatch?dry_run=false&max=4")
@@ -631,18 +630,18 @@ def test_triage_task_not_promoted_to_ready(client):
 def test_patch_status_triage_works(client):
     """A user (or specifier) can push a task back into triage, and out of it."""
     t = client.post(
-        "/api/plugins/kanban/tasks", json={"title": "x"},
+        "/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"},
     ).json()["task"]
     # Normal creation is 'ready'; push to triage.
     r = client.patch(
-        f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "triage"},
+        f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "triage", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "triage"
 
     # Now promote to todo.
     r = client.patch(
-        f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "todo"},
+        f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "todo", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["status"] == "todo"
@@ -655,21 +654,21 @@ def test_patch_status_triage_works(client):
 
 def test_board_progress_rollup(client):
     parent = client.post(
-        "/api/plugins/kanban/tasks", json={"title": "parent"},
+        "/api/plugins/kanban/tasks", json={"title": "parent", "body": "(test body)"},
     ).json()["task"]
     child_a = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "a", "parents": [parent["id"]]},
+        json={"title": "a", "parents": [parent["id"]], "body": "(test body)"},
     ).json()["task"]
     child_b = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "b", "parents": [parent["id"]]},
+        json={"title": "b", "parents": [parent["id"]], "body": "(test body)"},
     ).json()["task"]
     # Children start as "todo" because the parent isn't done yet.  Set the
     # parent to done so children auto-promote to ready via recompute_ready.
     r = client.patch(
         f"/api/plugins/kanban/tasks/{parent['id']}",
-        json={"status": "done"},
+        json={"status": "done", "body": "(test body)"},
     )
     assert r.status_code == 200
     # Verify children are now ready.
@@ -688,7 +687,7 @@ def test_board_progress_rollup(client):
     # Complete one child. 1/2.
     r = client.patch(
         f"/api/plugins/kanban/tasks/{child_a['id']}",
-        json={"status": "done"},
+        json={"status": "done", "body": "(test body)"},
     )
     assert r.status_code == 200
     r = client.get("/api/plugins/kanban/board")
@@ -846,14 +845,14 @@ def test_ws_events_board_query_param_default_overrides_current_board_pointer(tmp
 
     default_conn = kb.connect()
     try:
-        default_task = kb.create_task(default_conn, title="default-live")
+        default_task = kb.create_task(default_conn, title="default-live", body='(test body)', created_by='test')
     finally:
         default_conn.close()
 
     kb.create_board("other")
     other_conn = kb.connect(board="other")
     try:
-        other_task = kb.create_task(other_conn, title="other-live")
+        other_task = kb.create_task(other_conn, title="other-live", body='(test body)', created_by='test')
     finally:
         other_conn.close()
 
@@ -948,16 +947,16 @@ def test_ws_events_swallows_cancellation_on_shutdown(tmp_path, monkeypatch):
 
 
 def test_bulk_status_ready(client):
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
-    c2 = client.post("/api/plugins/kanban/tasks", json={"title": "c"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    b = client.post("/api/plugins/kanban/tasks", json={"title": "b", "body": "(test body)"}).json()["task"]
+    c2 = client.post("/api/plugins/kanban/tasks", json={"title": "c", "body": "(test body)"}).json()["task"]
     # Parent-less tasks land in "ready" already; push them to blocked first.
     for tid in (a["id"], b["id"], c2["id"]):
         client.patch(f"/api/plugins/kanban/tasks/{tid}",
-                     json={"status": "blocked", "block_reason": "wait"})
+                     json={"status": "blocked", "block_reason": "wait", "body": "(test body)"})
 
     r = client.post("/api/plugins/kanban/tasks/bulk",
-                    json={"ids": [a["id"], b["id"], c2["id"]], "status": "ready"})
+                    json={"ids": [a["id"], b["id"], c2["id"]], "status": "ready", "body": "(test body)"})
     assert r.status_code == 200
     results = r.json()["results"]
     assert all(r["ok"] for r in results)
@@ -969,8 +968,8 @@ def test_bulk_status_ready(client):
 
 
 def test_bulk_status_done_forwards_completion_summary(client):
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    b = client.post("/api/plugins/kanban/tasks", json={"title": "b", "body": "(test body)"}).json()["task"]
 
     r = client.post(
         "/api/plugins/kanban/tasks/bulk",
@@ -979,8 +978,7 @@ def test_bulk_status_done_forwards_completion_summary(client):
             "status": "done",
             "result": "DECIDED: ship it",
             "summary": "DECIDED: ship it",
-            "metadata": {"source": "dashboard"},
-        },
+            "metadata": {"source": "dashboard"},"body": "(test body)"},
     )
 
     assert r.status_code == 200
@@ -1000,11 +998,11 @@ def test_bulk_status_done_forwards_completion_summary(client):
 
 def test_bulk_status_running_rejected(client):
     """Bulk updates must match single-task PATCH: direct 'running' is invalid."""
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
 
     r = client.post(
         "/api/plugins/kanban/tasks/bulk",
-        json={"ids": [t["id"]], "status": "running"},
+        json={"ids": [t["id"]], "status": "running", "body": "(test body)"},
     )
 
     assert r.status_code == 200
@@ -1091,10 +1089,10 @@ def test_dashboard_dependency_selects_use_value_change_handler():
 
 
 def test_bulk_archive(client):
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    b = client.post("/api/plugins/kanban/tasks", json={"title": "b", "body": "(test body)"}).json()["task"]
     r = client.post("/api/plugins/kanban/tasks/bulk",
-                    json={"ids": [a["id"], b["id"]], "archive": True})
+                    json={"ids": [a["id"], b["id"]], "archive": True, "body": "(test body)"})
     assert r.status_code == 200
     assert all(r["ok"] for r in r.json()["results"])
     # Default board (archived hidden) — both gone.
@@ -1106,11 +1104,11 @@ def test_bulk_archive(client):
 
 def test_bulk_reassign(client):
     a = client.post("/api/plugins/kanban/tasks",
-                    json={"title": "a", "assignee": "old"}).json()["task"]
+                    json={"title": "a", "assignee": "old", "body": "(test body)"}).json()["task"]
     b = client.post("/api/plugins/kanban/tasks",
-                    json={"title": "b", "assignee": "old"}).json()["task"]
+                    json={"title": "b", "assignee": "old", "body": "(test body)"}).json()["task"]
     r = client.post("/api/plugins/kanban/tasks/bulk",
-                    json={"ids": [a["id"], b["id"]], "assignee": "new"})
+                    json={"ids": [a["id"], b["id"]], "assignee": "new", "body": "(test body)"})
     assert r.status_code == 200
     for tid in (a["id"], b["id"]):
         t = client.get(f"/api/plugins/kanban/tasks/{tid}").json()["task"]
@@ -1119,9 +1117,9 @@ def test_bulk_reassign(client):
 
 def test_bulk_unassign_via_empty_string(client):
     a = client.post("/api/plugins/kanban/tasks",
-                    json={"title": "a", "assignee": "x"}).json()["task"]
+                    json={"title": "a", "assignee": "x", "body": "(test body)"}).json()["task"]
     r = client.post("/api/plugins/kanban/tasks/bulk",
-                    json={"ids": [a["id"]], "assignee": ""})
+                    json={"ids": [a["id"]], "assignee": "", "body": "(test body)"})
     assert r.status_code == 200
     t = client.get(f"/api/plugins/kanban/tasks/{a['id']}").json()["task"]
     assert t["assignee"] is None
@@ -1130,10 +1128,10 @@ def test_bulk_unassign_via_empty_string(client):
 def test_bulk_partial_failure_doesnt_abort_siblings(client):
     """One bad id in the middle of a batch must not prevent others from
     applying."""
-    a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
-    c2 = client.post("/api/plugins/kanban/tasks", json={"title": "c"}).json()["task"]
+    a = client.post("/api/plugins/kanban/tasks", json={"title": "a", "body": "(test body)"}).json()["task"]
+    c2 = client.post("/api/plugins/kanban/tasks", json={"title": "c", "body": "(test body)"}).json()["task"]
     r = client.post("/api/plugins/kanban/tasks/bulk",
-                    json={"ids": [a["id"], "bogus-id", c2["id"]], "priority": 7})
+                    json={"ids": [a["id"], "bogus-id", c2["id"]], "priority": 7, "body": "(test body)"})
     assert r.status_code == 200
     results = r.json()["results"]
     assert len(results) == 3
@@ -1148,7 +1146,7 @@ def test_bulk_partial_failure_doesnt_abort_siblings(client):
 
 
 def test_bulk_empty_ids_400(client):
-    r = client.post("/api/plugins/kanban/tasks/bulk", json={"ids": []})
+    r = client.post("/api/plugins/kanban/tasks/bulk", json={"ids": [], "body": "(test body)"})
     assert r.status_code == 400
 
 
@@ -1194,7 +1192,7 @@ def test_config_reads_dashboard_kanban_section(tmp_path, monkeypatch, client):
 def test_task_detail_includes_runs(client):
     """GET /tasks/:id carries a runs[] array with the attempt history."""
     r = client.post("/api/plugins/kanban/tasks",
-                    json={"title": "port x", "assignee": "worker"}).json()
+                    json={"title": "port x", "assignee": "worker", "body": "(test body)"}).json()
     tid = r["task"]["id"]
 
     # Drive status running to force a run creation: PATCH to running
@@ -1227,7 +1225,7 @@ def test_task_detail_includes_runs(client):
 def test_task_detail_runs_empty_before_claim(client):
     """A task that's never been claimed has an empty runs[] list, not
     a missing key."""
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "fresh"}).json()
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "fresh", "body": "(test body)"}).json()
     d = client.get(f"/api/plugins/kanban/tasks/{r['task']['id']}").json()
     assert d["runs"] == []
 
@@ -1236,7 +1234,7 @@ def test_patch_status_done_with_summary_and_metadata(client):
     """PATCH /tasks/:id with status=done + summary + metadata must
     reach complete_task, so the dashboard has CLI parity."""
     # Create + claim.
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "x", "assignee": "worker"})
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "x", "assignee": "worker", "body": "(test body)"})
     tid = r.json()["task"]["id"]
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
@@ -1250,8 +1248,7 @@ def test_patch_status_done_with_summary_and_metadata(client):
         json={
             "status": "done",
             "summary": "shipped the thing",
-            "metadata": {"changed_files": ["a.py", "b.py"], "tests_run": 7},
-        },
+            "metadata": {"changed_files": ["a.py", "b.py"], "tests_run": 7},"body": "(test body)"},
     )
     assert r.status_code == 200, r.text
 
@@ -1268,7 +1265,7 @@ def test_patch_status_done_with_summary_and_metadata(client):
 
 def test_patch_status_done_without_summary_still_works(client):
     """Back-compat: PATCH without the new fields still completes."""
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "y", "assignee": "worker"})
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "y", "assignee": "worker", "body": "(test body)"})
     tid = r.json()["task"]["id"]
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
@@ -1278,7 +1275,7 @@ def test_patch_status_done_without_summary_still_works(client):
         conn.close()
     r = client.patch(
         f"/api/plugins/kanban/tasks/{tid}",
-        json={"status": "done", "result": "legacy shape"},
+        json={"status": "done", "result": "legacy shape", "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     conn = kb.connect()
@@ -1292,7 +1289,7 @@ def test_patch_status_done_without_summary_still_works(client):
 
 def test_patch_status_archive_closes_running_run(client):
     """PATCH to archived while running must close the in-flight run."""
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "z", "assignee": "worker"})
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "z", "assignee": "worker", "body": "(test body)"})
     tid = r.json()["task"]["id"]
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
@@ -1304,7 +1301,7 @@ def test_patch_status_archive_closes_running_run(client):
         conn.close()
     r = client.patch(
         f"/api/plugins/kanban/tasks/{tid}",
-        json={"status": "archived"},
+        json={"status": "archived", "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     conn = kb.connect()
@@ -1319,7 +1316,7 @@ def test_patch_status_archive_closes_running_run(client):
 
 def test_event_dict_includes_run_id(client):
     """GET /tasks/:id returns events with run_id populated."""
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "e", "assignee": "worker"})
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "e", "assignee": "worker", "body": "(test body)"})
     tid = r.json()["task"]["id"]
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
@@ -1353,8 +1350,7 @@ def test_create_task_with_skills_roundtrips(client):
         json={
             "title": "translate docs",
             "assignee": "linguist",
-            "skills": ["translation", "github-code-review"],
-        },
+            "skills": ["translation", "github-code-review"],"body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     task = r.json()["task"]
@@ -1370,7 +1366,7 @@ def test_create_task_without_skills_defaults_to_empty_list(client):
     always .length check without guarding against null."""
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "no skills", "assignee": "x"},
+        json={"title": "no skills", "assignee": "x", "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     task = r.json()["task"]
@@ -1387,8 +1383,7 @@ def test_create_task_with_toolset_name_in_skills_is_rejected(client):
         json={
             "title": "bad skills payload",
             "assignee": "linguist",
-            "skills": ["web"],
-        },
+            "skills": ["web"],"body": "(test body)"},
     )
     assert r.status_code == 400, r.text
     assert "toolset name" in r.json()["detail"]
@@ -1409,7 +1404,7 @@ def test_create_task_includes_warning_when_no_dispatcher(client, monkeypatch):
     )
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "warn-me", "assignee": "worker"},
+        json={"title": "warn-me", "assignee": "worker", "body": "(test body)"},
     )
     assert r.status_code == 200
     data = r.json()
@@ -1425,7 +1420,7 @@ def test_create_task_no_warning_when_dispatcher_up(client, monkeypatch):
     )
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "silent", "assignee": "worker"},
+        json={"title": "silent", "assignee": "worker", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert "warning" not in r.json() or not r.json()["warning"]
@@ -1440,7 +1435,7 @@ def test_create_task_no_warning_on_triage(client, monkeypatch):
     )
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "triage-task", "assignee": "worker", "triage": True},
+        json={"title": "triage-task", "assignee": "worker", "triage": True, "body": "(test body)"},
     )
     assert r.status_code == 200
     assert "warning" not in r.json() or not r.json()["warning"]
@@ -1478,7 +1473,7 @@ def test_board_endpoint_survives_task_age_exception(client, monkeypatch):
     """
     create = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "doomed", "assignee": "alice"},
+        json={"title": "doomed", "assignee": "alice", "body": "(test body)"},
     )
     assert create.status_code == 200, create.text
 
@@ -1514,7 +1509,7 @@ def test_single_task_endpoint_survives_task_age_exception(client, monkeypatch):
     """
     create = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "drawer-target", "assignee": "bob"},
+        json={"title": "drawer-target", "assignee": "bob", "body": "(test body)"},
     )
     task_id = create.json()["task"]["id"]
 
@@ -1536,7 +1531,7 @@ def test_create_task_probe_error_does_not_break_create(client, monkeypatch):
     )
     r = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "resilient", "assignee": "worker"},
+        json={"title": "resilient", "assignee": "worker", "body": "(test body)"},
     )
     assert r.status_code == 200
     assert r.json()["task"]["title"] == "resilient"
@@ -1591,7 +1586,7 @@ def test_home_subscribe_creates_notify_sub_row(client, with_home_channels):
     """POST .../home-subscribe/telegram writes a kanban_notify_subs row
     keyed to the telegram home's (chat_id, thread_id)."""
     from hermes_cli import kanban_db as kb
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
 
     r = client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     assert r.status_code == 200
@@ -1612,7 +1607,7 @@ def test_home_subscribe_creates_notify_sub_row(client, with_home_channels):
 def test_home_subscribe_flips_subscribed_flag_in_subsequent_get(client, with_home_channels):
     """After subscribe, the GET endpoint reports subscribed=true for that
     platform and false for the others."""
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
 
     r = client.get(f"/api/plugins/kanban/home-channels?task_id={t['id']}")
@@ -1623,7 +1618,7 @@ def test_home_subscribe_flips_subscribed_flag_in_subsequent_get(client, with_hom
 def test_home_subscribe_is_idempotent(client, with_home_channels):
     """Re-subscribing keeps a single row at the DB layer."""
     from hermes_cli import kanban_db as kb
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
@@ -1637,7 +1632,7 @@ def test_home_subscribe_is_idempotent(client, with_home_channels):
 def test_home_subscribe_backfills_owner_on_legacy_row(client, with_home_channels):
     """Re-subscribing should backfill notifier ownership on ownerless rows."""
     from hermes_cli import kanban_db as kb
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
 
     conn = kb.connect()
     try:
@@ -1666,7 +1661,7 @@ def test_home_subscribe_backfills_owner_on_legacy_row(client, with_home_channels
 
 def test_home_subscribe_unknown_platform_returns_404(client, with_home_channels):
     """Platforms without a home configured (slack in the fixture) return 404."""
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     r = client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/slack")
     assert r.status_code == 404
     assert "slack" in r.json()["detail"]
@@ -1680,7 +1675,7 @@ def test_home_subscribe_unknown_task_returns_404(client, with_home_channels):
 def test_home_unsubscribe_removes_notify_sub_row(client, with_home_channels):
     """DELETE .../home-subscribe/telegram removes the matching row."""
     from hermes_cli import kanban_db as kb
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     assert r.status_code == 200
@@ -1695,7 +1690,7 @@ def test_home_unsubscribe_removes_notify_sub_row(client, with_home_channels):
 def test_home_subscribe_multiple_platforms_independent(client, with_home_channels):
     """Subscribing on telegram does not affect discord and vice versa."""
     from hermes_cli import kanban_db as kb
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
 
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/telegram")
     client.post(f"/api/plugins/kanban/tasks/{t['id']}/home-subscribe/discord")
@@ -1745,8 +1740,8 @@ def test_board_surfaces_warnings_field_for_hallucinated_completions(client):
     """
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        real = kb.create_task(conn, title="real", assignee="x", created_by="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        real = kb.create_task(conn, title="real", assignee="x", created_by="alice", body='(test body)')
 
         import pytest as _pytest
         with _pytest.raises(kb.HallucinatedCardsError):
@@ -1779,8 +1774,8 @@ def test_board_warnings_cleared_after_clean_completion(client):
     the warning badge — we don't mark tasks permanently."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        real = kb.create_task(conn, title="real", assignee="x", created_by="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        real = kb.create_task(conn, title="real", assignee="x", created_by="alice", body='(test body)')
 
         import pytest as _pytest
         with _pytest.raises(kb.HallucinatedCardsError):
@@ -1815,7 +1810,7 @@ def test_reclaim_endpoint_releases_running_claim(client):
     import secrets
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="running", assignee="x")
+        t = kb.create_task(conn, title="running", assignee="x", body='(test body)', created_by='test')
         lock = secrets.token_hex(8)
         future = int(time.time()) + 3600
         conn.execute(
@@ -1836,7 +1831,7 @@ def test_reclaim_endpoint_releases_running_claim(client):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reclaim",
-        json={"reason": "browser recovery"},
+        json={"reason": "browser recovery", "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -1859,13 +1854,13 @@ def test_reclaim_endpoint_409_for_non_running_task(client):
     """Reclaiming a task that's already ready returns 409."""
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="ready", assignee="x")
+        t = kb.create_task(conn, title="ready", assignee="x", body='(test body)', created_by='test')
     finally:
         conn.close()
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reclaim",
-        json={},
+        json={"body": "(test body)"},
     )
     assert r.status_code == 409
 
@@ -1874,13 +1869,13 @@ def test_reassign_endpoint_switches_profile(client):
     """POST /tasks/<id>/reassign changes the assignee field."""
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="task", assignee="orig")
+        t = kb.create_task(conn, title="task", assignee="orig", body='(test body)', created_by='test')
     finally:
         conn.close()
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reassign",
-        json={"profile": "newbie", "reclaim_first": False},
+        json={"profile": "newbie", "reclaim_first": False, "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["assignee"] == "newbie"
@@ -1900,7 +1895,7 @@ def test_reassign_endpoint_409_on_running_without_reclaim(client):
     import secrets
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="running", assignee="orig")
+        t = kb.create_task(conn, title="running", assignee="orig", body='(test body)', created_by='test')
         conn.execute(
             "UPDATE tasks SET status='running', claim_lock=? WHERE id=?",
             (secrets.token_hex(4), t),
@@ -1911,7 +1906,7 @@ def test_reassign_endpoint_409_on_running_without_reclaim(client):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reassign",
-        json={"profile": "new", "reclaim_first": False},
+        json={"profile": "new", "reclaim_first": False, "body": "(test body)"},
     )
     assert r.status_code == 409
 
@@ -1922,7 +1917,7 @@ def test_reassign_endpoint_with_reclaim_first_succeeds_on_running(client):
     import secrets
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="running", assignee="orig")
+        t = kb.create_task(conn, title="running", assignee="orig", body='(test body)', created_by='test')
         lock = secrets.token_hex(4)
         conn.execute(
             "UPDATE tasks SET status='running', claim_lock=?, claim_expires=?, "
@@ -1942,7 +1937,7 @@ def test_reassign_endpoint_with_reclaim_first_succeeds_on_running(client):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reassign",
-        json={"profile": "new", "reclaim_first": True, "reason": "switch"},
+        json={"profile": "new", "reclaim_first": True, "reason": "switch", "body": "(test body)"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["assignee"] == "new"
@@ -1973,8 +1968,8 @@ def test_diagnostics_endpoint_empty_for_clean_board(client):
 def test_diagnostics_endpoint_surfaces_blocked_hallucination(client):
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        real = kb.create_task(conn, title="real", assignee="x", created_by="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        real = kb.create_task(conn, title="real", assignee="x", created_by="alice", body='(test body)')
         import pytest as _pytest
         with _pytest.raises(kb.HallucinatedCardsError):
             kb.complete_task(
@@ -2003,11 +1998,11 @@ def test_diagnostics_endpoint_severity_filter(client):
         # A warning-severity diagnostic (prose phantom) on one task.
         # Phantom id must be valid hex — the prose scanner regex
         # requires ``t_[a-f0-9]{8,}``.
-        p1 = kb.create_task(conn, title="prose", assignee="a")
+        p1 = kb.create_task(conn, title="prose", assignee="a", body='(test body)', created_by='test')
         kb.complete_task(conn, p1, summary="mentioned t_deadbeef1234")
         # An error-severity diagnostic (spawn failures) on another.
         # Keep this below critical severity (failure_threshold * 2).
-        p2 = kb.create_task(conn, title="spawn", assignee="b")
+        p2 = kb.create_task(conn, title="spawn", assignee="b", body='(test body)', created_by='test')
         conn.execute(
             "UPDATE tasks SET consecutive_failures=2, last_failure_error='x' WHERE id=?",
             (p2,),
@@ -2038,7 +2033,7 @@ def test_board_exposes_diagnostics_list_and_summary(client):
     """
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="crashy", assignee="worker")
+        t = kb.create_task(conn, title="crashy", assignee="worker", body='(test body)', created_by='test')
         # Simulate 2 consecutive crashes -> repeated_crashes error diag
         for i in range(2):
             conn.execute(
@@ -2087,7 +2082,7 @@ def test_specify_happy_path(client, monkeypatch):
     # Create a triage task.
     t = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "one-liner", "triage": True},
+        json={"title": "one-liner", "triage": True, "body": "(test body)"},
     ).json()["task"]
     assert t["status"] == "triage"
 
@@ -2100,7 +2095,7 @@ def test_specify_happy_path(client, monkeypatch):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/specify",
-        json={"author": "ui-tester"},
+        json={"author": "ui-tester", "body": "(test body)"},
     )
     assert r.status_code == 200
     body = r.json()
@@ -2120,13 +2115,13 @@ def test_specify_non_triage_returns_ok_false_not_http_error(client, monkeypatch)
     "task not in triage" rather than a 4xx — the dashboard renders the
     reason inline so the user can fix it without a page reload."""
     # Create a normal (ready) task — not in triage.
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"}).json()["task"]
 
     _patch_specifier_response(monkeypatch, content="unused")
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/specify",
-        json={},
+        json={"body": "(test body)"},
     )
     assert r.status_code == 200
     body = r.json()
@@ -2137,7 +2132,7 @@ def test_specify_non_triage_returns_ok_false_not_http_error(client, monkeypatch)
 def test_specify_no_aux_client_surfaces_reason(client, monkeypatch):
     t = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "rough", "triage": True},
+        json={"title": "rough", "triage": True, "body": "(test body)"},
     ).json()["task"]
 
     # Simulate "no auxiliary client configured".
@@ -2148,7 +2143,7 @@ def test_specify_no_aux_client_surfaces_reason(client, monkeypatch):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/specify",
-        json={},
+        json={"body": "(test body)"},
     )
     assert r.status_code == 200
     body = r.json()
@@ -2173,7 +2168,7 @@ def test_board_endpoint_accepts_explicit_board_default_param(client):
     # Create a task on the default board.
     t = client.post(
         "/api/plugins/kanban/tasks",
-        json={"title": "on-default-board"},
+        json={"title": "on-default-board", "body": "(test body)"},
     ).json()["task"]
     assert t["status"] == "ready"
 

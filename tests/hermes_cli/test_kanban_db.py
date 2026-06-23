@@ -4742,3 +4742,138 @@ def test_nonzero_exit_still_classified_as_crashed(
                 f"genuine crash auto-block reason must not carry the "
                 f"protocol-violation prefix, got {task.last_failure_error!r}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Phantom-task guard (Kanban flood 2026-06-23, t_51b566e2).
+#
+# 54 bodyless `task-*` rows flooded the default kanban board across 4 waves
+# on 2026-06-23 (see ~/.hermes/profiles/totum-operator/incidents/
+# 2026-06-23-task-flood.md). Wave 1 had ``body IS NULL``; waves 2-4 had
+# ``body=''`` AND ``created_by=''`` AND bypassed create_task() entirely.
+# The API-layer guard rejects both patterns at insertion time so a future
+# fleet-coach-style flood can't land phantom rows via the Python surface.
+# The watchdog in ``scripts/dispatcher_watchdog.sh`` is the secondary
+# defense for any future bypass.
+# ---------------------------------------------------------------------------
+
+
+def test_create_task_rejects_none_body(kanban_home):
+    """body=None must be rejected with an actionable ValueError."""
+    with kb.connect() as conn, pytest.raises(ValueError) as excinfo:
+        kb.create_task(conn, title="phantom", created_by="test")
+    msg = str(excinfo.value)
+    assert "body is required" in msg
+    # Echoes the kanban flood date so the operator knows what triggered it.
+    assert "2026-06-23" in msg
+
+
+def test_create_task_rejects_empty_body(kanban_home):
+    """body='' must be rejected — wave 2-4 flood pattern."""
+    with kb.connect() as conn, pytest.raises(ValueError) as excinfo:
+        kb.create_task(conn, title="phantom", body="", created_by="test")
+    assert "body is required" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("whitespace", ["   ", "\t", "\n", " \t\n "])
+def test_create_task_rejects_whitespace_only_body(kanban_home, whitespace):
+    """body that strips to empty must be rejected."""
+    with kb.connect() as conn, pytest.raises(ValueError, match="body is required"):
+        kb.create_task(
+            conn, title="phantom", body=whitespace, created_by="test"
+        )
+
+
+def test_create_task_rejects_none_created_by(kanban_home):
+    """created_by=None must be rejected — wave 1 pattern (NULL identity)."""
+    with kb.connect() as conn, pytest.raises(ValueError) as excinfo:
+        kb.create_task(
+            conn, title="phantom", body="real body", created_by=None
+        )
+    msg = str(excinfo.value)
+    assert "created_by is required" in msg
+
+
+def test_create_task_rejects_empty_created_by(kanban_home):
+    """created_by='' must be rejected — wave 2-4 flood pattern."""
+    with kb.connect() as conn, pytest.raises(ValueError) as excinfo:
+        kb.create_task(
+            conn, title="phantom", body="real body", created_by=""
+        )
+    assert "created_by is required" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "whitespace", ["   ", "\t", "\n", " \t\n "]
+)
+def test_create_task_rejects_whitespace_only_created_by(kanban_home, whitespace):
+    """created_by that strips to empty must be rejected."""
+    with kb.connect() as conn, pytest.raises(
+        ValueError, match="created_by is required"
+    ):
+        kb.create_task(
+            conn, title="phantom", body="real body",
+            created_by=whitespace,
+        )
+
+
+def test_create_task_rejects_both_body_and_created_by(kanban_home):
+    """Both checks fire; the body guard runs first (it's the flood marker)."""
+    with kb.connect() as conn, pytest.raises(ValueError, match="body is required"):
+        kb.create_task(
+            conn, title="phantom", body=None, created_by=None
+        )
+
+
+def test_create_task_rejects_persists_no_orphan_row(kanban_home):
+    """A rejected create_task leaves no orphan row in the tasks table.
+
+    Defense-in-depth: the guard raises before the INSERT, so the DB
+    must remain clean. If a future refactor accidentally inserts a
+    row before raising, this test catches it.
+    """
+    with kb.connect() as conn:
+        with pytest.raises(ValueError):
+            kb.create_task(
+                conn, title="would-be-orphan", body=None,
+                created_by="test",
+            )
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE title = 'would-be-orphan'"
+        ).fetchall()
+    assert rows == [], "rejected create_task must not insert a row"
+
+
+def test_create_task_accepts_minimal_valid_inputs(kanban_home):
+    """The narrowest valid call — non-empty body and created_by — still works.
+
+    Pin the positive contract so a future over-tightening of the guard
+    (e.g. requiring title > N chars) doesn't silently break legitimate
+    short tasks.
+    """
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn, title="x", body="y", created_by="z"
+        )
+        task = kb.get_task(conn, tid)
+    assert task is not None
+    assert task.title == "x"
+    assert task.body == "y"
+    assert task.created_by == "z"
+
+
+def test_create_task_accepts_body_marker_placeholder(kanban_home):
+    """The guard's suggested escape hatch ``body='(no body)'`` is accepted.
+
+    Operators may want to bypass the guard for a one-off card without
+    inventing a description. The error message points at this exact
+    string; pin it as accepted so the escape hatch stays usable.
+    """
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn, title="escape-hatch",
+            body="(no body)", created_by="test",
+        )
+        task = kb.get_task(conn, tid)
+    assert task.body == "(no body)"
+

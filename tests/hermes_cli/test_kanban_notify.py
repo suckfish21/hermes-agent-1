@@ -37,7 +37,7 @@ async def test_notifier_unsubs_after_completed_event(kanban_home):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="test task", assignee="worker1")
+        tid = kb.create_task(conn, title="test task", assignee="worker1", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
         kb.complete_task(conn, tid, result="completed by agent")
     finally:
@@ -97,7 +97,7 @@ async def test_notifier_unsubs_after_abnormal_events(kind, kanban_home):
     conn = kb.connect()
 
     try:
-        tid = kb.create_task(conn, title=f"test {kind} task", assignee="worker1")
+        tid = kb.create_task(conn, title=f"test {kind} task", assignee="worker1", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
         kb._append_event(conn, tid, kind=kind)
     finally:
@@ -183,7 +183,7 @@ async def test_notifier_second_blocked_delivers(kanban_home):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="test task", assignee="worker1")
+        tid = kb.create_task(conn, title="test task", assignee="worker1", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
 
         # Cycle 1: blocked
@@ -335,7 +335,7 @@ async def test_notifier_skips_subscription_owned_by_other_profile(kanban_home):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="owned task", assignee="backend-engineer")
+        tid = kb.create_task(conn, title="owned task", assignee="backend-engineer", body='(test body)', created_by='test')
         kb.add_notify_sub(
             conn,
             task_id=tid,
@@ -391,7 +391,7 @@ async def test_notifier_delivers_subscription_owned_by_current_profile(kanban_ho
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="owned task", assignee="backend-engineer")
+        tid = kb.create_task(conn, title="owned task", assignee="backend-engineer", body='(test body)', created_by='test')
         kb.add_notify_sub(
             conn,
             task_id=tid,
@@ -458,7 +458,7 @@ async def test_gateway_create_autosubscribes_on_explicit_board(kanban_home):
         user_id="u1",
     )
     event = SimpleNamespace(
-        text='/kanban --board projx create "hello" --assignee alice',
+        text='/kanban --board projx create "hello" --assignee alice --body "(test body)"',
         source=source,
     )
 
@@ -513,7 +513,7 @@ async def test_notifier_uploads_artifacts_on_completion(kanban_home, tmp_path, m
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="render q3 chart", assignee="worker1")
+        tid = kb.create_task(conn, title="render q3 chart", assignee="worker1", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
     finally:
         conn.close()
@@ -601,7 +601,7 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="t", assignee="worker1")
+        tid = kb.create_task(conn, title="t", assignee="worker1", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat1")
     finally:
         conn.close()

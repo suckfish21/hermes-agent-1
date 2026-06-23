@@ -37,7 +37,7 @@ def kanban_home(tmp_path, monkeypatch):
 
 def test_goal_mode_defaults_off(kanban_home):
     with kb.connect() as conn:
-        tid = kb.create_task(conn, title="plain task", assignee="worker")
+        tid = kb.create_task(conn, title="plain task", assignee="worker", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
     assert task.goal_mode is False
     assert task.goal_max_turns is None
@@ -51,7 +51,7 @@ def test_goal_mode_persists(kanban_home):
             assignee="worker",
             goal_mode=True,
             goal_max_turns=7,
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
     assert task.goal_mode is True
     assert task.goal_max_turns == 7
@@ -60,8 +60,7 @@ def test_goal_mode_persists(kanban_home):
 def test_goal_mode_without_max_turns(kanban_home):
     with kb.connect() as conn:
         tid = kb.create_task(
-            conn, title="t", assignee="worker", goal_mode=True
-        )
+            conn, title="t", assignee="worker", goal_mode=True, body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
     assert task.goal_mode is True
     assert task.goal_max_turns is None
@@ -142,7 +141,7 @@ def test_spawn_sets_goal_env_only_when_enabled(kanban_home, monkeypatch):
             assignee="default",
             goal_mode=True,
             goal_max_turns=5,
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
 
     kb._default_spawn(task, str(kanban_home))
@@ -165,7 +164,7 @@ def test_spawn_no_goal_env_for_plain_task(kanban_home, monkeypatch):
     monkeypatch.setattr(kb, "_kanban_worker_skill_available", lambda home: False)
 
     with kb.connect() as conn:
-        tid = kb.create_task(conn, title="plain", assignee="default")
+        tid = kb.create_task(conn, title="plain", assignee="default", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
 
     kb._default_spawn(task, str(kanban_home))

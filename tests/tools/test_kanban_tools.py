@@ -163,7 +163,7 @@ def worker_env(monkeypatch, tmp_path):
     kb.init_db()
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="worker-test", assignee="test-worker")
+        tid = kb.create_task(conn, title="worker-test", assignee="test-worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
     finally:
         conn.close()
@@ -187,7 +187,7 @@ def test_show_explicit_task_id(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="other task", assignee="peer")
+        other = kb.create_task(conn, title="other task", assignee="peer", body='(test body)', created_by='test')
     finally:
         conn.close()
     from tools import kanban_tools as kt
@@ -202,9 +202,9 @@ def test_list_filters_tasks(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="alpha", assignee="factory", priority=5)
-        b = kb.create_task(conn, title="beta", assignee="reviewer")
-        c = kb.create_task(conn, title="gamma", assignee="factory", tenant="other")
+        a = kb.create_task(conn, title="alpha", assignee="factory", priority=5, body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="beta", assignee="reviewer", body='(test body)', created_by='test')
+        c = kb.create_task(conn, title="gamma", assignee="factory", tenant="other", body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -246,8 +246,8 @@ def test_list_parses_include_archived_string_false(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        live = kb.create_task(conn, title="live task", assignee="factory")
-        archived = kb.create_task(conn, title="archived task", assignee="factory")
+        live = kb.create_task(conn, title="live task", assignee="factory", body='(test body)', created_by='test')
+        archived = kb.create_task(conn, title="archived task", assignee="factory", body='(test body)', created_by='test')
         assert kb.archive_task(conn, archived)
     finally:
         conn.close()
@@ -267,8 +267,8 @@ def test_list_parses_include_archived_string_true(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        live = kb.create_task(conn, title="live task", assignee="factory")
-        archived = kb.create_task(conn, title="archived task", assignee="factory")
+        live = kb.create_task(conn, title="live task", assignee="factory", body='(test body)', created_by='test')
+        archived = kb.create_task(conn, title="archived task", assignee="factory", body='(test body)', created_by='test')
         assert kb.archive_task(conn, archived)
     finally:
         conn.close()
@@ -569,8 +569,7 @@ def test_complete_retry_with_corrected_created_cards_succeeds(worker_env):
     # Create a real child via the tool so it gets the worker-profile
     # attribution the gate trusts.
     child = json.loads(kt._handle_create({
-        "title": "real child", "assignee": "peer",
-    }))
+        "title": "real child", "assignee": "peer","body": "(test body)"}))
     assert child["ok"]
     real_id = child["task_id"]
 
@@ -752,8 +751,7 @@ def test_create_happy_path(worker_env):
     out = kt._handle_create({
         "title": "child task",
         "assignee": "peer",
-        "parents": [worker_env],
-    })
+        "parents": [worker_env],"body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     assert d["task_id"]
@@ -781,13 +779,13 @@ def test_create_inherits_worker_dir_workspace(monkeypatch, worker_env):
         self_tid = kb.create_task(
             conn, title="dir worker", assignee="test-worker",
             workspace_kind="dir", workspace_path=proj,
-        )
+            body='(test body)', created_by='test')
         kb.claim_task(conn, self_tid)
     finally:
         conn.close()
     monkeypatch.setenv("HERMES_KANBAN_TASK", self_tid)
 
-    d = json.loads(kt._handle_create({"title": "follow-up", "assignee": "peer"}))
+    d = json.loads(kt._handle_create({"title": "follow-up", "assignee": "peer", "body": "(test body)"}))
     assert d["ok"] is True
     conn = kb.connect()
     try:
@@ -808,7 +806,7 @@ def test_create_explicit_workspace_beats_inheritance(monkeypatch, worker_env):
         self_tid = kb.create_task(
             conn, title="dir worker", assignee="test-worker",
             workspace_kind="dir", workspace_path="/home/teknium/proj",
-        )
+            body='(test body)', created_by='test')
         kb.claim_task(conn, self_tid)
     finally:
         conn.close()
@@ -816,8 +814,7 @@ def test_create_explicit_workspace_beats_inheritance(monkeypatch, worker_env):
 
     d = json.loads(kt._handle_create({
         "title": "scratch child", "assignee": "peer",
-        "workspace_kind": "scratch",
-    }))
+        "workspace_kind": "scratch","body": "(test body)"}))
     assert d["ok"] is True
     conn = kb.connect()
     try:
@@ -834,7 +831,7 @@ def test_create_no_worker_task_stays_scratch(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
 
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
-    d = json.loads(kt._handle_create({"title": "orch child", "assignee": "peer"}))
+    d = json.loads(kt._handle_create({"title": "orch child", "assignee": "peer", "body": "(test body)"}))
     assert d["ok"] is True
     conn = kb.connect()
     try:
@@ -856,8 +853,7 @@ def test_create_stamps_session_id_from_env(monkeypatch, worker_env):
     out = kt._handle_create({
         "title": "from chat",
         "assignee": "peer",
-        "parents": [worker_env],
-    })
+        "parents": [worker_env],"body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     conn = kb.connect()
@@ -880,8 +876,7 @@ def test_create_session_id_arg_overrides_env(monkeypatch, worker_env):
         "title": "explicit override",
         "assignee": "peer",
         "parents": [worker_env],
-        "session_id": "explicit-arg",
-    })
+        "session_id": "explicit-arg","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     conn = kb.connect()
@@ -902,8 +897,7 @@ def test_create_session_id_absent_when_env_unset(monkeypatch, worker_env):
     out = kt._handle_create({
         "title": "no session",
         "assignee": "peer",
-        "parents": [worker_env],
-    })
+        "parents": [worker_env],"body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     conn = kb.connect()
@@ -916,18 +910,18 @@ def test_create_session_id_absent_when_env_unset(monkeypatch, worker_env):
 
 def test_create_rejects_no_title(worker_env):
     from tools import kanban_tools as kt
-    assert json.loads(kt._handle_create({"assignee": "x"})).get("error")
-    assert json.loads(kt._handle_create({"title": "   ", "assignee": "x"})).get("error")
+    assert json.loads(kt._handle_create({"assignee": "x", "body": "(test body)"})).get("error")
+    assert json.loads(kt._handle_create({"title": "   ", "assignee": "x", "body": "(test body)"})).get("error")
 
 
 def test_create_rejects_no_assignee(worker_env):
     from tools import kanban_tools as kt
-    assert json.loads(kt._handle_create({"title": "t"})).get("error")
+    assert json.loads(kt._handle_create({"title": "t", "body": "(test body)"})).get("error")
 
 
 def test_create_rejects_non_list_parents(worker_env):
     from tools import kanban_tools as kt
-    out = kt._handle_create({"title": "t", "assignee": "a", "parents": 42})
+    out = kt._handle_create({"title": "t", "assignee": "a", "parents": 42, "body": "(test body)"})
     assert json.loads(out).get("error")
 
 
@@ -937,8 +931,7 @@ def test_create_parses_triage_string_false(worker_env):
     out = kt._handle_create({
         "title": "not triage",
         "assignee": "peer",
-        "triage": "false",
-    })
+        "triage": "false","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     conn = kb.connect()
@@ -955,8 +948,7 @@ def test_create_parses_triage_string_true(worker_env):
     out = kt._handle_create({
         "title": "needs triage",
         "assignee": "peer",
-        "triage": "true",
-    })
+        "triage": "true","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     conn = kb.connect()
@@ -972,8 +964,7 @@ def test_create_rejects_bad_triage(worker_env):
     out = kt._handle_create({
         "title": "bad triage",
         "assignee": "peer",
-        "triage": "sometimes",
-    })
+        "triage": "sometimes","body": "(test body)"})
     assert "triage must be" in json.loads(out).get("error", "")
 
 
@@ -981,8 +972,7 @@ def test_create_accepts_string_parent(worker_env):
     """Convenience: a single parent id as string is coerced to [id]."""
     from tools import kanban_tools as kt
     out = kt._handle_create({
-        "title": "t", "assignee": "a", "parents": worker_env,
-    })
+        "title": "t", "assignee": "a", "parents": worker_env,"body": "(test body)"})
     assert json.loads(out)["ok"]
 
 
@@ -993,8 +983,7 @@ def test_create_accepts_skills_list(worker_env):
     out = kt._handle_create({
         "title": "skilled",
         "assignee": "linguist",
-        "skills": ["translation", "github-code-review"],
-    })
+        "skills": ["translation", "github-code-review"],"body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     with kb.connect() as conn:
@@ -1009,8 +998,7 @@ def test_create_accepts_skills_string(worker_env):
     out = kt._handle_create({
         "title": "one-skill",
         "assignee": "a",
-        "skills": "translation",
-    })
+        "skills": "translation","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     with kb.connect() as conn:
@@ -1022,8 +1010,7 @@ def test_create_rejects_non_list_skills(worker_env):
     """skills: 42 must be rejected, not silently dropped."""
     from tools import kanban_tools as kt
     out = kt._handle_create({
-        "title": "t", "assignee": "a", "skills": 42,
-    })
+        "title": "t", "assignee": "a", "skills": 42,"body": "(test body)"})
     assert json.loads(out).get("error")
 
 
@@ -1031,8 +1018,8 @@ def test_link_happy_path(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="A", assignee="x")
-        b = kb.create_task(conn, title="B", assignee="x")
+        a = kb.create_task(conn, title="A", assignee="x", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="B", assignee="x", body='(test body)', created_by='test')
     finally:
         conn.close()
     from tools import kanban_tools as kt
@@ -1058,8 +1045,8 @@ def test_link_rejects_cycle(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="A", assignee="x")
-        b = kb.create_task(conn, title="B", assignee="x", parents=[a])
+        a = kb.create_task(conn, title="A", assignee="x", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="B", assignee="x", parents=[a], body='(test body)', created_by='test')
     finally:
         conn.close()
     from tools import kanban_tools as kt
@@ -1072,7 +1059,7 @@ def test_unblock_happy_path(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="blocked", assignee="worker")
+        tid = kb.create_task(conn, title="blocked", assignee="worker", body='(test body)', created_by='test')
         kb.block_task(conn, tid, reason="waiting")
     finally:
         conn.close()
@@ -1120,8 +1107,7 @@ def test_worker_lifecycle_through_tools(worker_env):
     child_out = json.loads(kt._handle_create({
         "title": "write integration test",
         "assignee": "qa",
-        "parents": [worker_env],
-    }))
+        "parents": [worker_env],"body": "(test body)"}))
     assert child_out["ok"]
 
     # 5. complete with structured handoff
@@ -1261,7 +1247,7 @@ def test_worker_complete_rejects_foreign_task_id(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="sibling")
+        other = kb.create_task(conn, title="sibling", body='(test body)', created_by='test')
         conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (other,))
         conn.commit()
     finally:
@@ -1286,7 +1272,7 @@ def test_worker_block_rejects_foreign_task_id(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="sibling")
+        other = kb.create_task(conn, title="sibling", body='(test body)', created_by='test')
         conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (other,))
         conn.commit()
     finally:
@@ -1309,7 +1295,7 @@ def test_worker_heartbeat_rejects_foreign_task_id(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="sibling")
+        other = kb.create_task(conn, title="sibling", body='(test body)', created_by='test')
         # Put sibling in running state so heartbeat would otherwise succeed.
         conn.execute("UPDATE tasks SET status='running' WHERE id=?", (other,))
         conn.commit()
@@ -1334,7 +1320,7 @@ def test_worker_can_comment_on_foreign_task(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="sibling")
+        other = kb.create_task(conn, title="sibling", body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -1369,7 +1355,7 @@ def test_worker_unblock_rejects_foreign_task_id(worker_env):
     from hermes_cli import kanban_db as kb
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="blocked sibling", assignee="peer")
+        other = kb.create_task(conn, title="blocked sibling", assignee="peer", body='(test body)', created_by='test')
         kb.block_task(conn, other, reason="waiting")
     finally:
         conn.close()
@@ -1460,7 +1446,7 @@ def test_orchestrator_complete_any_task_allowed(monkeypatch, tmp_path):
     kb.init_db()
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="child to close out")
+        tid = kb.create_task(conn, title="child to close out", body='(test body)', created_by='test')
         conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
         conn.commit()
     finally:
@@ -1511,16 +1497,14 @@ def multi_board_env(monkeypatch, tmp_path):
     conn = kb.connect()
     try:
         seed_default = kb.create_task(
-            conn, title="seed-default", assignee="worker-d"
-        )
+            conn, title="seed-default", assignee="worker-d", body='(test body)', created_by='test')
     finally:
         conn.close()
     # Alt board — explicit slug routes the connection to a separate DB
     conn = kb.connect(board="alt")
     try:
         seed_alt = kb.create_task(
-            conn, title="seed-alt", assignee="worker-a"
-        )
+            conn, title="seed-alt", assignee="worker-a", body='(test body)', created_by='test')
     finally:
         conn.close()
     return {
@@ -1540,8 +1524,7 @@ def test_board_param_routes_create_to_alt_board(multi_board_env):
     out = kt._handle_create({
         "title": "alt-only",
         "assignee": "worker",
-        "board": "alt",
-    })
+        "board": "alt","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True, d
     new_tid = d["task_id"]
@@ -1601,8 +1584,7 @@ def test_board_param_routes_assign_via_create_to_alt(multi_board_env):
     out = kt._handle_create({
         "title": "alt-assigned",
         "assignee": "linguist",
-        "board": "alt",
-    })
+        "board": "alt","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     with kb.connect(board="alt") as conn:
@@ -1718,7 +1700,7 @@ def test_board_param_routes_heartbeat_to_alt_board(monkeypatch, tmp_path):
     kb._INITIALIZED_PATHS.clear()
     # Seed the alt board with a claimed task.
     with kb.connect(board="alt") as conn:
-        tid = kb.create_task(conn, title="alt hb", assignee="alt-worker")
+        tid = kb.create_task(conn, title="alt hb", assignee="alt-worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
     monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
 
@@ -1739,8 +1721,8 @@ def test_board_param_routes_link_to_alt_board(multi_board_env):
     from tools import kanban_tools as kt
 
     with kb.connect(board="alt") as conn:
-        a = kb.create_task(conn, title="A-alt", assignee="x")
-        b = kb.create_task(conn, title="B-alt", assignee="x")
+        a = kb.create_task(conn, title="A-alt", assignee="x", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="B-alt", assignee="x", body='(test body)', created_by='test')
 
     out = kt._handle_link({
         "parent_id": a,
@@ -1867,8 +1849,7 @@ def test_create_subscribes_gateway_session(monkeypatch, worker_env):
 
     out = kt._handle_create({
         "title": "auto-sub gateway",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     new_tid = d["task_id"]
@@ -1898,8 +1879,7 @@ def test_create_subscribes_tui_session_via_session_key(monkeypatch, worker_env):
 
     out = kt._handle_create({
         "title": "auto-sub tui",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     new_tid = d["task_id"]
@@ -1922,8 +1902,7 @@ def test_create_does_not_subscribe_in_cli_session(monkeypatch, worker_env):
 
     out = kt._handle_create({
         "title": "no sub cli",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     assert d["subscribed"] is False, d
@@ -1951,8 +1930,7 @@ def test_create_respects_auto_subscribe_on_create_false(monkeypatch, worker_env,
     from tools import kanban_tools as kt
     out = kt._handle_create({
         "title": "no sub gated",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     assert d["subscribed"] is False, d
@@ -1972,8 +1950,7 @@ def test_create_partial_session_context_no_subscribe(monkeypatch, worker_env):
 
     out = kt._handle_create({
         "title": "no sub partial",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True
     assert d["subscribed"] is False, d
@@ -1997,8 +1974,7 @@ def test_maybe_auto_subscribe_swallows_add_notify_sub_failure(monkeypatch, worke
 
     out = kt._handle_create({
         "title": "auto-sub tolerates add_notify_sub failure",
-        "assignee": "peer",
-    })
+        "assignee": "peer","body": "(test body)"})
     d = json.loads(out)
     assert d["ok"] is True, d
     assert d["subscribed"] is False, d

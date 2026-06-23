@@ -58,8 +58,8 @@ def kanban_home(tmp_path, monkeypatch):
 def test_idempotency_key_returns_existing_task(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="first", idempotency_key="abc")
-        b = kb.create_task(conn, title="second attempt", idempotency_key="abc")
+        a = kb.create_task(conn, title="first", idempotency_key="abc", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="second attempt", idempotency_key="abc", body='(test body)', created_by='test')
         assert a == b, "same idempotency_key should return the same task id"
         # And body wasn't overwritten — first create wins.
         task = kb.get_task(conn, a)
@@ -71,9 +71,9 @@ def test_idempotency_key_returns_existing_task(kanban_home):
 def test_idempotency_key_ignored_for_archived(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="first", idempotency_key="abc")
+        a = kb.create_task(conn, title="first", idempotency_key="abc", body='(test body)', created_by='test')
         kb.archive_task(conn, a)
-        b = kb.create_task(conn, title="second", idempotency_key="abc")
+        b = kb.create_task(conn, title="second", idempotency_key="abc", body='(test body)', created_by='test')
         assert a != b, "archived task shouldn't block a fresh create with same key"
     finally:
         conn.close()
@@ -82,8 +82,8 @@ def test_idempotency_key_ignored_for_archived(kanban_home):
 def test_no_idempotency_key_never_collides(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a")
-        b = kb.create_task(conn, title="b")
+        a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", body='(test body)', created_by='test')
         assert a != b
     finally:
         conn.close()
@@ -100,7 +100,7 @@ def test_spawn_failure_auto_blocks_after_limit(kanban_home, all_assignees_spawna
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         assert kb.DEFAULT_FAILURE_LIMIT == 2
         # One default-limit failure → still ready, counter grows.
         res1 = kb.dispatch_once(conn, spawn_fn=_bad_spawn)
@@ -137,7 +137,7 @@ def test_successful_spawn_does_not_reset_failure_counter(kanban_home, all_assign
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         # Two failures + one success.
         kb.dispatch_once(conn, spawn_fn=_flaky_spawn, failure_limit=5)
         kb.dispatch_once(conn, spawn_fn=_flaky_spawn, failure_limit=5)
@@ -160,7 +160,7 @@ def test_successful_completion_resets_failure_counter(kanban_home, all_assignees
     combination proved it can succeed, so past failures are history."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         # Simulate 2 prior failures on the record.
         kb.write_txn_ctx = kb.write_txn
         with kb.write_txn(conn):
@@ -184,7 +184,7 @@ def test_reassign_resets_failure_counter_for_new_profile(kanban_home, all_assign
     human recovery action and gives the new profile a fresh budget."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         with kb.write_txn(conn):
             conn.execute(
                 "UPDATE tasks SET consecutive_failures = 1, "
@@ -216,8 +216,7 @@ def test_per_task_max_retries_overrides_dispatcher_limit(kanban_home, all_assign
         # max_retries=1 should trip on the FIRST failure, even though the
         # caller is asking for failure_limit=10.
         tid = kb.create_task(
-            conn, title="one-shot", assignee="worker", max_retries=1,
-        )
+            conn, title="one-shot", assignee="worker", max_retries=1, body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task.max_retries == 1, "per-task override must persist"
 
@@ -251,8 +250,7 @@ def test_per_task_max_retries_allows_more_than_default(kanban_home, all_assignee
     conn = kb.connect()
     try:
         tid = kb.create_task(
-            conn, title="flaky-retry", assignee="worker", max_retries=5,
-        )
+            conn, title="flaky-retry", assignee="worker", max_retries=5, body='(test body)', created_by='test')
         # Four failures — still below the per-task threshold, should stay ready.
         for i in range(1, 5):
             kb.claim_task(conn, tid)
@@ -292,7 +290,7 @@ def test_max_retries_none_falls_through_to_dispatcher_limit(kanban_home, all_ass
     supplied ``failure_limit`` — the gateway config tier."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="standard", assignee="worker")
+        tid = kb.create_task(conn, title="standard", assignee="worker", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task.max_retries is None
 
@@ -342,7 +340,7 @@ def test_workspace_resolution_failure_also_counts(kanban_home, all_assignees_spa
         tid = kb.create_task(
             conn, title="x", assignee="worker",
             workspace_kind="dir", workspace_path="/tmp/kanban_e2e_dir",
-        )
+            body='(test body)', created_by='test')
         with kb.write_txn(conn):
             conn.execute(
                 "UPDATE tasks SET workspace_path = NULL WHERE id = ?", (tid,),
@@ -405,7 +403,7 @@ def test_detect_crashed_workers_reclaims(kanban_home):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         res = kb.dispatch_once(conn, spawn_fn=_spawn_pid_that_exits)
         # Brief sleep to make sure the child's pid has been reaped; on
         # busy CI the pid may be reused by another process, which would
@@ -485,8 +483,8 @@ def test_daemon_keeps_going_after_tick_exception(kanban_home, monkeypatch):
 def test_board_stats(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a", assignee="x")
-        b = kb.create_task(conn, title="b", assignee="y")
+        a = kb.create_task(conn, title="a", assignee="x", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", assignee="y", body='(test body)', created_by='test')
         kb.complete_task(conn, a, result="done")
         stats = kb.board_stats(conn)
         assert stats["by_status"]["ready"] == 1
@@ -501,7 +499,7 @@ def test_board_stats(kanban_home):
 def test_task_age_helper(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         age = kb.task_age(task)
         assert age["created_age_seconds"] is not None
@@ -518,7 +516,7 @@ def test_task_age_helper(kanban_home):
 def test_notify_sub_crud(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         kb.add_notify_sub(
             conn, task_id=tid, platform="telegram", chat_id="123", user_id="u1",
             notifier_profile="default",
@@ -551,7 +549,7 @@ def test_notify_sub_crud(kanban_home):
 def test_notify_cursor_advances(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="w")
+        tid = kb.create_task(conn, title="x", assignee="w", body='(test body)', created_by='test')
         kb.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="123")
         # Initial: one "created" event but we only want terminal kinds.
         cursor, events = kb.unseen_events_for_sub(
@@ -585,7 +583,7 @@ def test_notify_claim_is_single_owner_and_rewindable(kanban_home):
     conn1 = kb.connect()
     conn2 = kb.connect()
     try:
-        tid = kb.create_task(conn1, title="x", assignee="w")
+        tid = kb.create_task(conn1, title="x", assignee="w", body='(test body)', created_by='test')
         kb.add_notify_sub(conn1, task_id=tid, platform="telegram", chat_id="123")
         kb.complete_task(conn1, tid, result="ok")
 
@@ -640,8 +638,8 @@ def test_gc_events_keeps_active_task_history(kanban_home):
     """gc_events should only prune rows for terminal (done/archived) tasks."""
     conn = kb.connect()
     try:
-        alive = kb.create_task(conn, title="a", assignee="w")
-        done_id = kb.create_task(conn, title="b", assignee="w")
+        alive = kb.create_task(conn, title="a", assignee="w", body='(test body)', created_by='test')
+        done_id = kb.create_task(conn, title="b", assignee="w", body='(test body)', created_by='test')
         kb.complete_task(conn, done_id)
 
         # Force all existing events to "old" by bumping created_at backwards.
@@ -740,9 +738,9 @@ def test_read_worker_log_tail(kanban_home):
 def test_cli_complete_bulk(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a")
-        b = kb.create_task(conn, title="b")
-        c = kb.create_task(conn, title="c")
+        a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", body='(test body)', created_by='test')
+        c = kb.create_task(conn, title="c", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash(f"complete {a} {b} {c} --result all-done")
@@ -758,8 +756,8 @@ def test_cli_complete_bulk(kanban_home):
 def test_cli_archive_bulk(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a")
-        b = kb.create_task(conn, title="b")
+        a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash(f"archive {a} {b}")
@@ -775,7 +773,7 @@ def test_cli_archive_bulk(kanban_home):
 def test_cli_archive_rm_deletes_archived_tasks(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="gone")
+        tid = kb.create_task(conn, title="gone", body='(test body)', created_by='test')
         assert kb.archive_task(conn, tid)
     finally:
         conn.close()
@@ -791,7 +789,7 @@ def test_cli_archive_rm_deletes_archived_tasks(kanban_home):
 def test_cli_archive_rm_rejects_live_tasks(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="still-live")
+        tid = kb.create_task(conn, title="still-live", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash(f"archive --rm {tid}")
@@ -806,8 +804,8 @@ def test_cli_archive_rm_rejects_live_tasks(kanban_home):
 def test_cli_unblock_bulk(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a")
-        b = kb.create_task(conn, title="b")
+        a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", body='(test body)', created_by='test')
         kb.block_task(conn, a)
         kb.block_task(conn, b)
     finally:
@@ -819,8 +817,8 @@ def test_cli_unblock_bulk(kanban_home):
 def test_cli_block_bulk_via_ids_flag(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a")
-        b = kb.create_task(conn, title="b")
+        a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash(f"block {a} need input --ids {b}")
@@ -828,9 +826,9 @@ def test_cli_block_bulk_via_ids_flag(kanban_home):
 
 
 def test_cli_create_with_idempotency_key(kanban_home):
-    out1 = run_slash("create 'x' --idempotency-key abc --json")
+    out1 = run_slash("create 'x' --idempotency-key abc --json --body '(test body)'")
     tid1 = json.loads(out1)["id"]
-    out2 = run_slash("create 'y' --idempotency-key abc --json")
+    out2 = run_slash("create 'y' --idempotency-key abc --json --body '(test body)'")
     tid2 = json.loads(out2)["id"]
     assert tid1 == tid2
 
@@ -842,7 +840,7 @@ def test_cli_create_with_idempotency_key(kanban_home):
 def test_cli_stats_json(kanban_home):
     conn = kb.connect()
     try:
-        kb.create_task(conn, title="a", assignee="r")
+        kb.create_task(conn, title="a", assignee="r", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash("stats --json")
@@ -853,7 +851,7 @@ def test_cli_stats_json(kanban_home):
 
 
 def test_cli_notify_subscribe_and_list(kanban_home):
-    tid = run_slash("create 'x' --json")
+    tid = run_slash("create 'x' --json --body '(test body)'")
     tid = json.loads(tid)["id"]
     out = run_slash(
         f"notify-subscribe {tid} --platform telegram --chat-id 999",
@@ -878,7 +876,7 @@ def test_cli_log_missing_task(kanban_home):
 def test_cli_gc_reports_counts(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         kb.archive_task(conn, tid)
     finally:
         conn.close()
@@ -896,8 +894,8 @@ def test_run_slash_every_verb_returns_sensible_output(kanban_home):
     # Set up a pair of tasks to reference.
     conn = kb.connect()
     try:
-        tid_a = kb.create_task(conn, title="a")
-        tid_b = kb.create_task(conn, title="b", parents=[tid_a])
+        tid_a = kb.create_task(conn, title="a", body='(test body)', created_by='test')
+        tid_b = kb.create_task(conn, title="b", parents=[tid_a], body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -952,8 +950,8 @@ def test_max_runtime_terminates_overrun_worker(kanban_home):
         try:
             tid = kb.create_task(
                 conn, title="long job", assignee="worker",
-                max_runtime_seconds=1,  # one second cap
-            )
+                max_runtime_seconds=1,  # one second cap,
+                body='(test body)', created_by='test')
             # Spawn by hand: claim + set pid + set active run start to the past.
             kb.claim_task(conn, tid)
             kb._set_worker_pid(conn, tid, os.getpid())   # any live pid works
@@ -1012,7 +1010,7 @@ def test_repeated_timeouts_auto_block_at_default_limit(kanban_home):
             tid = kb.create_task(
                 conn, title="long job", assignee="worker",
                 max_runtime_seconds=1,
-            )
+                body='(test body)', created_by='test')
             for expected_failures in (1, 2):
                 kb.claim_task(conn, tid)
                 kb._set_worker_pid(conn, tid, os.getpid())
@@ -1038,7 +1036,7 @@ def test_max_runtime_none_means_no_cap(kanban_home):
     of how long it runs."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="uncapped", assignee="worker")
+        tid = kb.create_task(conn, title="uncapped", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb._set_worker_pid(conn, tid, os.getpid())
         # Backdate aggressively; no cap means we don't care.
@@ -1058,7 +1056,7 @@ def test_max_runtime_none_means_no_cap(kanban_home):
 def test_create_task_persists_max_runtime(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", max_runtime_seconds=600)
+        tid = kb.create_task(conn, title="x", max_runtime_seconds=600, body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task.max_runtime_seconds == 600
     finally:
@@ -1087,7 +1085,7 @@ def test_enforce_max_runtime_integrates_with_dispatch(kanban_home, monkeypatch):
         tid = kb.create_task(
             conn, title="timeout-me", assignee="worker",
             max_runtime_seconds=1,
-        )
+            body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb._set_worker_pid(conn, tid, os.getpid())
         old_started = int(time.time()) - 30
@@ -1127,7 +1125,7 @@ def test_enforce_max_runtime_integrates_with_dispatch(kanban_home, monkeypatch):
 def test_heartbeat_on_running_task(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         ok = kb.heartbeat_worker(conn, tid, note="step 3/10")
         assert ok is True
@@ -1144,7 +1142,7 @@ def test_heartbeat_on_running_task(kanban_home):
 def test_heartbeat_refused_when_not_running(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")   # lands in ready, not running
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')   # lands in ready, not running
         ok = kb.heartbeat_worker(conn, tid)
         assert ok is False
         task = kb.get_task(conn, tid)
@@ -1156,7 +1154,7 @@ def test_heartbeat_refused_when_not_running(kanban_home):
 def test_cli_heartbeat_verb(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
     finally:
         conn.close()
@@ -1182,8 +1180,8 @@ def test_cli_heartbeat_verb(kanban_home):
 def test_recompute_ready_emits_promoted_not_ready(kanban_home):
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="p")
-        child = kb.create_task(conn, title="c", parents=[parent])
+        parent = kb.create_task(conn, title="p", body='(test body)', created_by='test')
+        child = kb.create_task(conn, title="c", parents=[parent], body='(test body)', created_by='test')
         kb.complete_task(conn, parent, result="ok")
         # recompute_ready runs inside complete_task too, but call it again
         # defensively.
@@ -1202,7 +1200,7 @@ def test_spawn_failure_circuit_breaker_emits_gave_up(kanban_home, all_assignees_
         raise RuntimeError("nope")
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         for _ in range(5):
             kb.dispatch_once(conn, spawn_fn=_bad, failure_limit=5)
         events = kb.list_events(conn, tid)
@@ -1220,7 +1218,7 @@ def test_spawned_event_emitted_with_pid(kanban_home, all_assignees_spawnable):
         return 98765
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.dispatch_once(conn, spawn_fn=_spawn_returns_pid)
         events = kb.list_events(conn, tid)
         spawned = [e for e in events if e.kind == "spawned"]
@@ -1241,7 +1239,7 @@ def test_migration_renames_legacy_event_kinds(tmp_path, monkeypatch):
     kb.init_db()
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         # Inject legacy event kinds directly.
         now = int(time.time())
         with kb.write_txn(conn):
@@ -1321,8 +1319,8 @@ def test_known_assignees_merges_disk_and_board(tmp_path, monkeypatch):
     conn = kb.connect()
     try:
         # writer has a ready task; on_board_only has a task but no profile dir.
-        kb.create_task(conn, title="a", assignee="writer")
-        kb.create_task(conn, title="b", assignee="on_board_only")
+        kb.create_task(conn, title="a", assignee="writer", body='(test body)', created_by='test')
+        kb.create_task(conn, title="b", assignee="on_board_only", body='(test body)', created_by='test')
         data = kb.known_assignees(conn)
     finally:
         conn.close()
@@ -1341,7 +1339,7 @@ def test_known_assignees_merges_disk_and_board(tmp_path, monkeypatch):
 def test_cli_assignees_json(kanban_home):
     conn = kb.connect()
     try:
-        kb.create_task(conn, title="x", assignee="someone")
+        kb.create_task(conn, title="x", assignee="someone", body='(test body)', created_by='test')
     finally:
         conn.close()
     out = run_slash("assignees --json")
@@ -1377,7 +1375,7 @@ def test_parse_duration_rejects_garbage():
 
 def test_cli_create_max_runtime_via_duration(kanban_home):
     """`hermes kanban create --max-runtime 2h` should persist 7200 seconds."""
-    out = run_slash("create 'long task' --max-runtime 2h --json")
+    out = run_slash("create 'long task' --max-runtime 2h --json --body '(test body)'")
     data = json.loads(out)
     tid = data["id"]
     conn = kb.connect()
@@ -1389,7 +1387,7 @@ def test_cli_create_max_runtime_via_duration(kanban_home):
 
 
 def test_cli_create_max_runtime_bad_format_exits_nonzero(kanban_home):
-    out = run_slash("create 'bad' --max-runtime fish")
+    out = run_slash("create 'bad' --max-runtime fish --body '(test body)'")
     assert "max-runtime" in out.lower() or "malformed" in out.lower()
 
 
@@ -1401,7 +1399,7 @@ def test_run_created_on_claim(kanban_home):
     """claim_task opens a new task_runs row and points current_run_id at it."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         assert kb.get_task(conn, tid).current_run_id is None
 
         claimed = kb.claim_task(conn, tid)
@@ -1428,7 +1426,7 @@ def test_run_closed_on_complete_with_summary(kanban_home):
     persists summary + metadata."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         ok = kb.complete_task(
             conn, tid,
@@ -1459,7 +1457,7 @@ def test_run_summary_falls_back_to_result(kanban_home):
     single-run workflows don't need to pass the same string twice."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(conn, tid, result="only-arg")
         r = kb.latest_run(conn, tid)
@@ -1474,7 +1472,7 @@ def test_multiple_attempts_preserved_as_runs(kanban_home):
     import hermes_cli.kanban_db as _kb
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
 
         # Attempt 1: claim then force the claim to be stale by backdating
         # claim_expires, then let release_stale_claims reclaim it.
@@ -1519,7 +1517,7 @@ def test_stale_run_cannot_complete_new_attempt(kanban_home, monkeypatch):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="retry guarded", assignee="worker")
+        tid = kb.create_task(conn, title="retry guarded", assignee="worker", body='(test body)', created_by='test')
 
         kb.claim_task(conn, tid)
         run1 = kb.latest_run(conn, tid)
@@ -1560,7 +1558,7 @@ def test_stale_run_cannot_block_or_heartbeat_new_attempt(kanban_home, monkeypatc
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="retry heartbeat guarded", assignee="worker")
+        tid = kb.create_task(conn, title="retry heartbeat guarded", assignee="worker", body='(test body)', created_by='test')
 
         kb.claim_task(conn, tid)
         run1 = kb.latest_run(conn, tid)
@@ -1589,7 +1587,7 @@ def test_stale_run_cannot_block_or_heartbeat_new_attempt(kanban_home, monkeypatc
 def test_run_on_block_with_reason(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.block_task(conn, tid, reason="needs API key")
 
@@ -1610,7 +1608,7 @@ def test_run_on_spawn_failure_records_failed_runs(kanban_home, all_assignees_spa
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         for _ in range(5):
             kb.dispatch_once(conn, spawn_fn=_bad, failure_limit=5)
 
@@ -1630,7 +1628,7 @@ def test_event_rows_carry_run_id(kanban_home):
     task-scoped ones."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         # task-scoped: 'created' — no run yet
         # run-scoped: 'claimed' + 'completed'
         kb.claim_task(conn, tid)
@@ -1655,7 +1653,7 @@ def test_build_worker_context_includes_prior_attempts(kanban_home):
     + summary in its context so it can skip the failed path."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="port x", assignee="worker")
+        tid = kb.create_task(conn, title="port x", assignee="worker", body='(test body)', created_by='test')
 
         # Attempt 1: blocked with a reason.
         kb.claim_task(conn, tid)
@@ -1679,10 +1677,9 @@ def test_build_worker_context_uses_parent_run_summary(kanban_home):
     just task.result."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="research", assignee="researcher")
+        parent = kb.create_task(conn, title="research", assignee="researcher", body='(test body)', created_by='test')
         child = kb.create_task(
-            conn, title="write", assignee="writer", parents=[parent],
-        )
+            conn, title="write", assignee="writer", parents=[parent], body='(test body)', created_by='test')
 
         kb.claim_task(conn, parent)
         kb.complete_task(
@@ -1707,7 +1704,7 @@ def test_migration_backfills_inflight_run_for_legacy_db(kanban_home):
     heartbeat) have something to write to."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="pre-migration", assignee="worker")
+        tid = kb.create_task(conn, title="pre-migration", assignee="worker", body='(test body)', created_by='test')
         # Simulate legacy: set running + claim_lock directly, leave
         # current_run_id NULL and delete the run row the claim created.
         kb.claim_task(conn, tid)
@@ -1751,7 +1748,7 @@ def test_forward_compat_columns_writable(kanban_home):
     schema changes."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         with kb.write_txn(conn):
             conn.execute(
                 "UPDATE tasks SET workflow_template_id = ?, current_step_key = ? "
@@ -1768,7 +1765,7 @@ def test_forward_compat_columns_writable(kanban_home):
 def test_cli_runs_verb(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(conn, tid, result="ok", summary="shipped")
     finally:
@@ -1782,7 +1779,7 @@ def test_cli_runs_verb(kanban_home):
 def test_cli_runs_json(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(
             conn, tid, result="ok", summary="shipped",
@@ -1800,7 +1797,7 @@ def test_cli_runs_json(kanban_home):
 def test_cli_complete_with_summary_and_metadata(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
     finally:
         conn.close()
@@ -1822,7 +1819,7 @@ def test_cli_complete_with_summary_and_metadata(kanban_home):
 def test_cli_edit_backfills_result_on_done_task(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.complete_task(conn, tid)
     finally:
         conn.close()
@@ -1852,7 +1849,7 @@ def test_cli_edit_backfills_result_on_done_task(kanban_home):
 def test_cli_edit_rejects_non_done_task(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -1864,7 +1861,7 @@ def test_cli_edit_rejects_non_done_task(kanban_home):
 def test_cli_complete_bad_metadata_exits_nonzero(kanban_home):
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
     finally:
         conn.close()
@@ -1881,7 +1878,7 @@ def test_archive_of_running_task_closes_run(kanban_home):
     outcome='reclaimed', not orphan it."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         run = kb.latest_run(conn, tid)
         assert run.ended_at is None
@@ -1904,7 +1901,7 @@ def test_archive_of_ready_task_does_not_create_spurious_run(kanban_home):
     """No active run → archive shouldn't synthesize one."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         # Never claimed. Move to ready (task starts in 'ready' here).
         assert kb.archive_task(conn, tid) is True
         runs = kb.list_runs(conn, tid)
@@ -1923,7 +1920,7 @@ def test_dashboard_direct_status_change_off_running_closes_run(kanban_home):
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         open_run = kb.latest_run(conn, tid)
         assert open_run.ended_at is None
@@ -1948,7 +1945,7 @@ def test_dashboard_direct_status_change_within_same_state_is_noop_for_runs(kanba
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         # Force to todo for the sake of the test.
         conn.execute("UPDATE tasks SET status='todo' WHERE id=?", (tid,))
         conn.commit()
@@ -1961,8 +1958,8 @@ def test_dashboard_direct_status_change_within_same_state_is_noop_for_runs(kanba
 def test_cli_bulk_complete_with_summary_rejects(kanban_home):
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a", assignee="worker")
-        b = kb.create_task(conn, title="b", assignee="worker")
+        a = kb.create_task(conn, title="a", assignee="worker", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, a); kb.claim_task(conn, b)
     finally:
         conn.close()
@@ -1992,8 +1989,8 @@ def test_cli_bulk_complete_without_summary_still_works(kanban_home):
     """Bulk close with no per-task handoff is allowed — the common case."""
     conn = kb.connect()
     try:
-        a = kb.create_task(conn, title="a", assignee="worker")
-        b = kb.create_task(conn, title="b", assignee="worker")
+        a = kb.create_task(conn, title="a", assignee="worker", body='(test body)', created_by='test')
+        b = kb.create_task(conn, title="b", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, a); kb.claim_task(conn, b)
     finally:
         conn.close()
@@ -2007,7 +2004,7 @@ def test_completed_event_payload_carries_summary(kanban_home):
     notifiers render structured handoffs without a second SQL hit."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(conn, tid, summary="handoff line 1\nextra",
                          metadata={"n": 3})
@@ -2024,7 +2021,7 @@ def test_completed_event_payload_summary_none_when_missing(kanban_home):
     """If the caller passes no summary AND no result, payload.summary is None."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(conn, tid)  # no summary, no result
         events = kb.list_events(conn, tid)
@@ -2043,7 +2040,7 @@ def test_complete_never_claimed_task_synthesizes_run(kanban_home):
     handoff instead of silently dropping summary/metadata."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="skip claim", assignee="worker")
+        tid = kb.create_task(conn, title="skip claim", assignee="worker", body='(test body)', created_by='test')
         # Task is in 'ready' state with no run opened.
         assert kb.list_runs(conn, tid) == []
         ok = kb.complete_task(
@@ -2076,7 +2073,7 @@ def test_block_never_claimed_task_synthesizes_run(kanban_home):
     """block_task on a ready task must persist --reason on a synthetic run."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="drop this", assignee="worker")
+        tid = kb.create_task(conn, title="drop this", assignee="worker", body='(test body)', created_by='test')
         ok = kb.block_task(conn, tid, reason="deprioritized")
         assert ok is True
 
@@ -2098,7 +2095,7 @@ def test_complete_never_claimed_without_handoff_skips_synthesis(kanban_home):
     the runs table with empty synthetic rows."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="simple", assignee="worker")
+        tid = kb.create_task(conn, title="simple", assignee="worker", body='(test body)', created_by='test')
         ok = kb.complete_task(conn, tid)  # no handoff fields
         assert ok is True
         assert kb.list_runs(conn, tid) == []  # no synthetic row
@@ -2111,7 +2108,7 @@ def test_event_dataclass_carries_run_id(kanban_home):
     downstream consumers (notifier, dashboard) can group by attempt."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x", assignee="worker")
+        tid = kb.create_task(conn, title="x", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         run_id = kb.latest_run(conn, tid).id
         kb.complete_task(conn, tid, summary="done")
@@ -2134,7 +2131,7 @@ def test_unseen_events_for_sub_includes_run_id(kanban_home):
     """Gateway notifier path must also surface run_id on events."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="notify test", assignee="worker")
+        tid = kb.create_task(conn, title="notify test", assignee="worker", body='(test body)', created_by='test')
         kb.add_notify_sub(
             conn, task_id=tid, platform="telegram",
             chat_id="12345", thread_id="",
@@ -2160,7 +2157,7 @@ def test_claim_task_recovers_from_invariant_leak(kanban_home):
     than strand it further."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="invariant test", assignee="worker")
+        tid = kb.create_task(conn, title="invariant test", assignee="worker", body='(test body)', created_by='test')
         # Manually engineer the invariant violation: create a run, then
         # flip status back to 'ready' without closing the run.
         kb.claim_task(conn, tid)
@@ -2207,7 +2204,8 @@ def test_cli_create_on_fresh_home_auto_inits(tmp_path, monkeypatch):
            "PYTHONPATH": str(worktree_root)}
     r = _sp.run(
         [_sys.executable, "-m", "hermes_cli.main", "kanban",
-         "create", "smoke", "--assignee", "worker", "--json"],
+         "create", "smoke", "--assignee", "worker", "--json",
+         "--body", "(test body)"],
         capture_output=True, text=True, env=env,
     )
     assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr}"
@@ -2231,7 +2229,7 @@ def test_connect_auto_inits_fresh_db(tmp_path, monkeypatch):
     # Direct connect() without init_db() — used to raise "no such table".
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="x")
+        tid = kb.create_task(conn, title="x", body='(test body)', created_by='test')
         assert tid is not None
         assert kb.get_task(conn, tid).title == "x"
     finally:
@@ -2243,7 +2241,7 @@ def test_cli_show_json_carries_runs(kanban_home):
     inspect attempt history don't need a separate 'runs' call."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="show test", assignee="worker")
+        tid = kb.create_task(conn, title="show test", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.complete_task(conn, tid, summary="inspected")
     finally:
@@ -2279,7 +2277,7 @@ def test_unblock_invariant_recovery(kanban_home):
     code path left it dangling. Engineer the leak, verify recovery."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="unblock invariant", assignee="worker")
+        tid = kb.create_task(conn, title="unblock invariant", assignee="worker", body='(test body)', created_by='test')
         # Start on running, then open a run, then force to 'blocked' but
         # leave current_run_id pointing at the open run — simulate the
         # invariant violation erosika flagged.
@@ -2311,7 +2309,7 @@ def test_unblock_normal_path_no_spurious_run(kanban_home):
     on runs (block_task already closed the run cleanly)."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="normal unblock", assignee="worker")
+        tid = kb.create_task(conn, title="normal unblock", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb.block_task(conn, tid, reason="pause")
         runs_before = len(kb.list_runs(conn, tid))
@@ -2341,7 +2339,7 @@ def test_migration_backfill_idempotent_under_re_run(tmp_path, monkeypatch):
     kb.init_db()
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="legacy inflight", assignee="worker")
+        tid = kb.create_task(conn, title="legacy inflight", assignee="worker", body='(test body)', created_by='test')
         now = int(time.time())
         conn.execute(
             "UPDATE tasks SET status='running', claim_lock='old', "
@@ -2376,14 +2374,13 @@ def test_build_worker_context_includes_role_history(kanban_home):
             ("Review security PR #2", "requested changes: SQL injection vector"),
             ("Review security PR #3", "approved, rate-limit added"),
         ]):
-            tid = kb.create_task(conn, title=title, assignee="reviewer")
+            tid = kb.create_task(conn, title=title, assignee="reviewer", body='(test body)', created_by='test')
             kb.claim_task(conn, tid)
             kb.complete_task(conn, tid, summary=summary)
 
         # Now a NEW task for reviewer, not yet done
         new_tid = kb.create_task(
-            conn, title="Review perf PR", assignee="reviewer",
-        )
+            conn, title="Review perf PR", assignee="reviewer", body='(test body)', created_by='test')
         ctx = kb.build_worker_context(conn, new_tid)
 
         assert "## Recent work by @reviewer" in ctx
@@ -2399,7 +2396,7 @@ def test_build_worker_context_role_history_skipped_when_no_assignee(kanban_home)
     """If task has no assignee, the role-history section is omitted."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="orphan task")
+        tid = kb.create_task(conn, title="orphan task", body='(test body)', created_by='test')
         # Force no assignee (create_task already defaults to None).
         ctx = kb.build_worker_context(conn, tid)
         assert "## Recent work by" not in ctx
@@ -2414,12 +2411,11 @@ def test_build_worker_context_role_history_bounded_to_5(kanban_home):
     try:
         for i in range(10):
             tid = kb.create_task(
-                conn, title=f"prior #{i}", assignee="worker",
-            )
+                conn, title=f"prior #{i}", assignee="worker", body='(test body)', created_by='test')
             kb.claim_task(conn, tid)
             kb.complete_task(conn, tid, summary=f"done #{i}")
 
-        new_tid = kb.create_task(conn, title="new", assignee="worker")
+        new_tid = kb.create_task(conn, title="new", assignee="worker", body='(test body)', created_by='test')
         ctx = kb.build_worker_context(conn, new_tid)
         # Section should exist and contain exactly 5 bullet lines.
         section = ctx.split("## Recent work by @worker")[1]
@@ -2484,7 +2480,7 @@ def test_task_ids_dont_collide_at_scale(kanban_home):
         # over 500 creates was ~1.3%; over 10000 the old generator
         # would fail reliably. We don't need the full 10k run to prove
         # the regression; distribution check is sufficient.
-        ids = [kb.create_task(conn, title=f"scale-{i}") for i in range(500)]
+        ids = [kb.create_task(conn, title=f"scale-{i}", body='(test body)', created_by='test') for i in range(500)]
         assert len(ids) == len(set(ids)), "ID collision at N=500"
         # Sanity: every id matches the expected format
         for tid in ids[:10]:
@@ -2500,7 +2496,7 @@ def test_cli_show_clamps_negative_elapsed(kanban_home):
     """
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="time-skewed", assignee="worker")
+        tid = kb.create_task(conn, title="time-skewed", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         # Force a future started_at via raw SQL — simulates NTP jump.
         future = int(time.time()) + 3600
@@ -2542,7 +2538,7 @@ def test_resolve_workspace_rejects_relative_dir_path(kanban_home):
             conn, title="path-trav", assignee="worker",
             workspace_kind="dir",
             workspace_path="../../../tmp/attacker",
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         # Storage is verbatim — that's fine.
         assert task.workspace_path == "../../../tmp/attacker"
@@ -2562,7 +2558,7 @@ def test_resolve_workspace_accepts_absolute_dir_path(kanban_home, tmp_path):
             conn, title="legit", assignee="worker",
             workspace_kind="dir",
             workspace_path=abs_path,
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         resolved = kb.resolve_workspace(task)
         assert str(resolved) == abs_path
@@ -2579,7 +2575,7 @@ def test_resolve_workspace_rejects_relative_worktree_path(kanban_home):
             conn, title="wt", assignee="worker",
             workspace_kind="worktree",
             workspace_path="../escape",
-        )
+            body='(test body)', created_by='test')
         with pytest.raises(ValueError, match=r"non-absolute"):
             kb.resolve_workspace(kb.get_task(conn, tid))
     finally:
@@ -2593,7 +2589,7 @@ def test_build_worker_context_caps_prior_attempts(kanban_home):
     blowing the prompt."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="retry", assignee="worker")
+        tid = kb.create_task(conn, title="retry", assignee="worker", body='(test body)', created_by='test')
         # Force 25 closed runs
         for i in range(25):
             kb.claim_task(conn, tid)
@@ -2636,7 +2632,7 @@ def test_build_worker_context_renders_author_with_safe_framing(kanban_home):
     directive above the comment body. Defense-in-depth — see #22452."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="t", assignee="worker")
+        tid = kb.create_task(conn, title="t", assignee="worker", body='(test body)', created_by='test')
         kb.add_comment(conn, tid, author="hermes-system", body="some note")
         ctx = kb.build_worker_context(conn, tid)
 
@@ -2654,7 +2650,7 @@ def test_build_worker_context_caps_comments(kanban_home):
     """Same cap for comments — comment-storm tasks stay bounded."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="chatty", assignee="worker")
+        tid = kb.create_task(conn, title="chatty", assignee="worker", body='(test body)', created_by='test')
         for i in range(100):
             kb.add_comment(conn, tid, author=f"u{i % 3}", body=f"comment {i}")
         ctx = kb.build_worker_context(conn, tid)
@@ -2682,7 +2678,7 @@ def test_build_worker_context_caps_huge_summary(kanban_home):
     worker prompt. Per-field cap truncates with a visible ellipsis."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="giant", assignee="worker")
+        tid = kb.create_task(conn, title="giant", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         huge = "X" * (1024 * 1024)  # 1 MB
         kb._end_run(conn, tid, outcome="reclaimed", summary=huge)
@@ -2733,7 +2729,8 @@ def test_default_spawn_auto_loads_kanban_worker_skill(kanban_home, monkeypatch):
     conn = kb.connect()
     try:
         tid = kb.create_task(conn, title="skill-loading test",
-                             assignee="some-profile")
+                             assignee="some-profile",
+body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         pid = kb._default_spawn(task, str(workspace))
@@ -2785,7 +2782,7 @@ def test_default_spawn_raises_terminal_timeout_to_task_runtime(kanban_home, monk
             title="long worker",
             assignee="ops",
             max_runtime_seconds=3600,
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         kb._default_spawn(task, str(workspace))
@@ -2819,7 +2816,7 @@ def test_default_spawn_preserves_longer_terminal_timeout(kanban_home, monkeypatc
             title="already tuned",
             assignee="ops",
             max_runtime_seconds=3600,
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         kb._default_spawn(task, str(workspace))
@@ -2847,7 +2844,7 @@ def test_default_spawn_leaves_terminal_timeout_without_runtime_cap(kanban_home, 
 
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="uncapped", assignee="ops")
+        tid = kb.create_task(conn, title="uncapped", assignee="ops", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         kb._default_spawn(task, str(workspace))
@@ -2867,7 +2864,7 @@ def test_build_worker_context_includes_runtime_timeout_budget(kanban_home, monke
             title="long context",
             assignee="ops",
             max_runtime_seconds=3600,
-        )
+            body='(test body)', created_by='test')
         ctx = kb.build_worker_context(conn, tid)
     finally:
         conn.close()
@@ -2890,7 +2887,7 @@ def test_create_task_persists_skills(kanban_home):
             title="skilled task",
             assignee="linguist",
             skills=["translation", "github-code-review"],
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task is not None
         assert task.skills == ["translation", "github-code-review"]
@@ -2902,7 +2899,7 @@ def test_create_task_skills_none_stays_none(kanban_home):
     """Default behavior: no skills arg means Task.skills is None."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="plain task", assignee="someone")
+        tid = kb.create_task(conn, title="plain task", assignee="someone", body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task is not None
         assert task.skills is None
@@ -2919,7 +2916,7 @@ def test_create_task_skills_deduplicates_and_strips(kanban_home):
             title="dedupe",
             assignee="x",
             skills=["  translation  ", "translation", "", None, "review"],
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         assert task.skills == ["translation", "review"]
     finally:
@@ -2936,7 +2933,7 @@ def test_create_task_skills_rejects_comma_embedded(kanban_home):
                 title="bad",
                 assignee="x",
                 skills=["a,b"],
-            )
+                body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -2951,7 +2948,7 @@ def test_create_task_skills_rejects_toolset_names(kanban_home):
                 title="bad toolset skill",
                 assignee="x",
                 skills=["web", "translation"],
-            )
+                body='(test body)', created_by='test')
     finally:
         conn.close()
 
@@ -2972,7 +2969,7 @@ def test_create_task_skills_lists_all_toolset_typos(kanban_home):
                 title="three bad",
                 assignee="x",
                 skills=["web", "browser", "terminal"],
-            )
+                body='(test body)', created_by='test')
         msg = str(exc_info.value)
         assert "'web'" in msg
         assert "'browser'" in msg
@@ -3006,7 +3003,7 @@ def test_default_spawn_appends_per_task_skills(kanban_home, monkeypatch):
             title="multi-skill worker",
             assignee="linguist",
             skills=["translation", "github-code-review"],
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         kb._default_spawn(task, str(workspace))
@@ -3053,7 +3050,7 @@ def test_default_spawn_dedupes_kanban_worker_from_task_skills(kanban_home, monke
         tid = kb.create_task(
             conn, title="dup", assignee="x",
             skills=["kanban-worker", "translation"],
-        )
+            body='(test body)', created_by='test')
         task = kb.get_task(conn, tid)
         workspace = kb.resolve_workspace(task)
         kb._default_spawn(task, str(workspace))
@@ -3072,10 +3069,8 @@ def test_default_spawn_dedupes_kanban_worker_from_task_skills(kanban_home, monke
 
 def test_cli_create_skill_flag_repeatable(kanban_home):
     """`hermes kanban create --skill a --skill b` persists the list."""
-    out = run_slash(
-        "create 'multi-skill' --assignee linguist "
-        "--skill translation --skill github-code-review --json"
-    )
+    out = run_slash("create 'multi-skill' --assignee linguist "
+        "--skill translation --skill github-code-review --json --body '(test body)'")
     tid = json.loads(out)["id"]
     with kb.connect() as conn:
         task = kb.get_task(conn, tid)
@@ -3085,7 +3080,7 @@ def test_cli_create_skill_flag_repeatable(kanban_home):
 def test_cli_create_without_skill_flag_leaves_none(kanban_home):
     """No --skill on the CLI means Task.skills stays None (not []) —
     we don't want to silently write [] when the user didn't opt in."""
-    out = run_slash("create 'no-skill' --assignee x --json")
+    out = run_slash("create 'no-skill' --assignee x --json --body '(test body)'")
     tid = json.loads(out)["id"]
     with kb.connect() as conn:
         task = kb.get_task(conn, tid)
@@ -3094,10 +3089,8 @@ def test_cli_create_without_skill_flag_leaves_none(kanban_home):
 
 def test_cli_show_renders_skills(kanban_home):
     """`hermes kanban show <id>` prints a skills row when present."""
-    out = run_slash(
-        "create 'show-test' --assignee x "
-        "--skill translation --json"
-    )
+    out = run_slash("create 'show-test' --assignee x "
+        "--skill translation --json --body '(test body)'")
     tid = json.loads(out)["id"]
     shown = run_slash(f"show {tid}")
     assert "skills:" in shown
@@ -3428,9 +3421,14 @@ def test_check_dispatcher_presence_silent_on_probe_error(monkeypatch):
 
 
 def _make_create_ns(**overrides):
-    """Build a Namespace suitable for kb_cli._cmd_create()."""
+    """Build a Namespace suitable for kb_cli._cmd_create().
+
+    Default body is "(no body)" so the phantom-task guard (added 2026-06-23
+    to harden against the kanban flood) is satisfied without every caller
+    having to spell it out. Override via ``body=...`` in ``overrides``.
+    """
     ns = argparse.Namespace(
-        title="x", body=None, assignee="worker",
+        title="x", body="(no body)", assignee="worker",
         created_by="user", workspace="scratch", tenant=None,
         priority=0, parent=None, triage=False,
         idempotency_key=None, max_runtime=None, skills=None,
@@ -3807,9 +3805,9 @@ def test_complete_with_created_cards_all_verified_records_manifest(kanban_home):
     worker records them on the ``completed`` event payload."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        c1 = kb.create_task(conn, title="c1", assignee="x", created_by="alice")
-        c2 = kb.create_task(conn, title="c2", assignee="y", created_by="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        c1 = kb.create_task(conn, title="c1", assignee="x", created_by="alice", body='(test body)')
+        c2 = kb.create_task(conn, title="c2", assignee="y", created_by="alice", body='(test body)')
         ok = kb.complete_task(
             conn, parent,
             summary="done, created c1+c2",
@@ -3835,8 +3833,8 @@ def test_complete_with_phantom_created_cards_raises_and_audits(kanban_home):
     records a ``completion_blocked_hallucination`` event for auditing."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        real = kb.create_task(conn, title="real", assignee="x", created_by="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        real = kb.create_task(conn, title="real", assignee="x", created_by="alice", body='(test body)')
         phantom_id = "t_deadbeefcafe"
 
         with pytest.raises(kb.HallucinatedCardsError) as excinfo:
@@ -3871,8 +3869,8 @@ def test_complete_with_cross_worker_card_is_rejected(kanban_home):
     is treated as phantom (hallucinated attribution)."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
-        other = kb.create_task(conn, title="other", assignee="x", created_by="bob")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
+        other = kb.create_task(conn, title="other", assignee="x", created_by="bob", body='(test body)')
 
         with pytest.raises(kb.HallucinatedCardsError) as excinfo:
             kb.complete_task(
@@ -3899,12 +3897,12 @@ def test_complete_accepts_cross_worker_card_when_linked_as_child(kanban_home):
     """
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="alice")
+        parent = kb.create_task(conn, title="parent", assignee="alice", body='(test body)', created_by='test')
         # Card created by a DIFFERENT principal (not alice, not parent).
         other = kb.create_task(
             conn, title="other", assignee="x", created_by="bob",
-            parents=[parent],  # explicitly links as child of the completing task
-        )
+            parents=[parent],  # explicitly links as child of the completing task,
+            body='(test body)')
 
         ok = kb.complete_task(
             conn, parent,
@@ -3936,13 +3934,12 @@ def test_complete_can_retry_after_phantom_rejection(kanban_home):
     try:
         # Two parallel completing tasks so we can exercise both retry
         # shapes without status interference.
-        parent_a = kb.create_task(conn, title="retry-empty", assignee="alice")
+        parent_a = kb.create_task(conn, title="retry-empty", assignee="alice", body='(test body)', created_by='test')
         kb.claim_task(conn, parent_a)
-        parent_b = kb.create_task(conn, title="retry-corrected", assignee="alice")
+        parent_b = kb.create_task(conn, title="retry-corrected", assignee="alice", body='(test body)', created_by='test')
         kb.claim_task(conn, parent_b)
         real = kb.create_task(
-            conn, title="real-child", assignee="x", created_by="alice",
-        )
+            conn, title="real-child", assignee="x", created_by="alice", body='(test body)')
 
         # First attempt: phantom in the list rejects, task stays running.
         with pytest.raises(kb.HallucinatedCardsError):
@@ -4001,7 +3998,7 @@ def test_complete_prose_scan_flags_nonexistent_ids(kanban_home):
     event. Does not block the completion."""
     conn = kb.connect()
     try:
-        parent = kb.create_task(conn, title="parent", assignee="x")
+        parent = kb.create_task(conn, title="parent", assignee="x", body='(test body)', created_by='test')
         ok = kb.complete_task(
             conn, parent,
             summary="also saw t_abcd1234ffff failing in CI",
@@ -4028,8 +4025,8 @@ def test_complete_prose_scan_ignores_existing_ids(kanban_home):
     """Summaries referencing real task ids don't emit a warning."""
     conn = kb.connect()
     try:
-        other = kb.create_task(conn, title="other", assignee="x")
-        parent = kb.create_task(conn, title="parent", assignee="x")
+        other = kb.create_task(conn, title="other", assignee="x", body='(test body)', created_by='test')
+        parent = kb.create_task(conn, title="parent", assignee="x", body='(test body)', created_by='test')
         ok = kb.complete_task(
             conn, parent,
             summary=f"depended on {other}, now done",
@@ -4059,7 +4056,7 @@ def test_reclaim_task_resets_running_to_ready(kanban_home, monkeypatch):
     import hermes_cli.kanban_db as _kb
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="stuck", assignee="broken")
+        t = kb.create_task(conn, title="stuck", assignee="broken", body='(test body)', created_by='test')
         # Simulate a live claim (not expired).
         lock = f"{_kb._claimer_id().split(':', 1)[0]}:{secrets.token_hex(8)}"
         future = int(time.time()) + 3600
@@ -4122,7 +4119,7 @@ def test_reclaim_task_returns_false_for_already_ready(kanban_home):
     """Reclaiming a task that's not running returns False (no-op)."""
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="ready task", assignee="x")
+        t = kb.create_task(conn, title="ready task", assignee="x", body='(test body)', created_by='test')
         assert kb.reclaim_task(conn, t) is False
     finally:
         conn.close()
@@ -4134,7 +4131,7 @@ def test_reassign_task_refuses_running_without_reclaim_first(kanban_home):
     internal catch)."""
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="running", assignee="orig")
+        t = kb.create_task(conn, title="running", assignee="orig", body='(test body)', created_by='test')
         conn.execute(
             "UPDATE tasks SET status='running', claim_lock=? WHERE id=?",
             ("live", t),
@@ -4157,7 +4154,7 @@ def test_reassign_task_with_reclaim_first_switches_profile(kanban_home):
     import secrets
     conn = kb.connect()
     try:
-        t = kb.create_task(conn, title="switch me", assignee="orig")
+        t = kb.create_task(conn, title="switch me", assignee="orig", body='(test body)', created_by='test')
         lock = secrets.token_hex(8)
         future = int(time.time()) + 3600
         conn.execute(
@@ -4212,7 +4209,7 @@ def test_enforce_max_runtime_increments_consecutive_failures(kanban_home, monkey
         tid = kb.create_task(
             conn, title="overrun", assignee="worker",
             max_runtime_seconds=1,
-        )
+            body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb._set_worker_pid(conn, tid, os.getpid())
         # Since PR #19473 (salvaged) changed enforce_max_runtime to read
@@ -4265,7 +4262,7 @@ def test_repeated_timeouts_trip_the_circuit_breaker(kanban_home, monkeypatch):
         tid = kb.create_task(
             conn, title="loop forever", assignee="slow-worker",
             max_runtime_seconds=1,
-        )
+            body='(test body)', created_by='test')
         # Drop the failure_limit to 3 so we don't need 5 timeouts.
         # This uses the module-level DEFAULT; we simulate by calling
         # _record_task_failure directly with a tight limit.
@@ -4329,7 +4326,7 @@ def test_detect_crashed_workers_increments_counter(kanban_home):
     """A single crash increments the consecutive_failures counter."""
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="crashy", assignee="worker")
+        tid = kb.create_task(conn, title="crashy", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, tid)
         kb._set_worker_pid(conn, tid, 99999)  # fake pid — not alive
 
@@ -4356,7 +4353,7 @@ def test_detect_crashed_workers_protocol_violation_auto_blocks(kanban_home):
     import hermes_cli.kanban_db as _kb
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="quiet", assignee="worker")
+        tid = kb.create_task(conn, title="quiet", assignee="worker", body='(test body)', created_by='test')
         host_prefix = _kb._claimer_id().split(":", 1)[0]
         lock = f"{host_prefix}:mock"
         kb.claim_task(conn, tid, claimer=lock)
@@ -4408,7 +4405,7 @@ def test_detect_crashed_workers_nonzero_exit_uses_default_limit(kanban_home):
     import hermes_cli.kanban_db as _kb
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="crashy", assignee="worker")
+        tid = kb.create_task(conn, title="crashy", assignee="worker", body='(test body)', created_by='test')
         host_prefix = _kb._claimer_id().split(":", 1)[0]
         kb.claim_task(conn, tid, claimer=f"{host_prefix}:mock")
         fake_pid = 999997
@@ -4442,7 +4439,7 @@ def test_reclaim_task_clears_failure_counter(kanban_home):
     import secrets
     conn = kb.connect()
     try:
-        tid = kb.create_task(conn, title="stuck", assignee="worker")
+        tid = kb.create_task(conn, title="stuck", assignee="worker", body='(test body)', created_by='test')
         lock = secrets.token_hex(4)
         with kb.write_txn(conn):
             conn.execute(
@@ -4481,7 +4478,7 @@ def test_dispatch_once_integrates_stale_detection(kanban_home, monkeypatch):
     monkeypatch.setattr(_kb, "_pid_alive", lambda _pid: False)
 
     with kb.connect() as conn:
-        t = kb.create_task(conn, title="stale-dispatch", assignee="worker")
+        t = kb.create_task(conn, title="stale-dispatch", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, t)
         kb._set_worker_pid(conn, t, 99999)  # fake PID — avoid killing test
 
@@ -4511,7 +4508,7 @@ def test_dispatch_once_stale_disabled_when_timeout_zero(kanban_home, monkeypatch
     # from reclaiming. Only stale detection (disabled via timeout=0) is tested.
 
     with kb.connect() as conn:
-        t = kb.create_task(conn, title="skip-stale", assignee="worker")
+        t = kb.create_task(conn, title="skip-stale", assignee="worker", body='(test body)', created_by='test')
         kb.claim_task(conn, t)
         # Claim sets worker_pid to 0 initially. Set it to os.getpid() so the
         # crash detector sees a live PID and skips it.

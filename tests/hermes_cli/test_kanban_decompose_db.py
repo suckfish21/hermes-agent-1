@@ -21,7 +21,7 @@ def kanban_home(tmp_path, monkeypatch):
     return home
 
 
-def _create_triage(conn, title="rough idea", body=None, assignee=None, tenant=None):
+def _create_triage(conn, title="rough idea", body="(triage body)", assignee=None, tenant=None):
     return kb.create_task(
         conn,
         title=title,
@@ -29,7 +29,7 @@ def _create_triage(conn, title="rough idea", body=None, assignee=None, tenant=No
         assignee=assignee,
         tenant=tenant,
         triage=True,
-    )
+        created_by='test')
 
 
 def test_decompose_creates_children_and_promotes_root(kanban_home):
@@ -82,7 +82,7 @@ def test_decompose_returns_none_when_task_missing(kanban_home):
 
 def test_decompose_returns_none_when_task_not_in_triage(kanban_home):
     with kb.connect() as conn:
-        tid = kb.create_task(conn, title="already a real task")  # not triage
+        tid = kb.create_task(conn, title="already a real task", body='(test body)', created_by='test')  # not triage
         result = kb.decompose_triage_task(
             conn,
             tid,
@@ -175,7 +175,7 @@ def test_decompose_children_inherit_dir_workspace(kanban_home):
         tid = kb.create_task(
             conn, title="codegen root", assignee="worker",
             workspace_kind="dir", workspace_path=proj, triage=True,
-        )
+            body='(test body)', created_by='test')
         child_ids = kb.decompose_triage_task(
             conn, tid, root_assignee="orchestrator",
             children=[{"title": "part A"}, {"title": "part B", "parents": [0]}],
@@ -195,7 +195,7 @@ def test_decompose_children_stay_scratch_when_root_scratch(kanban_home):
         tid = kb.create_task(
             conn, title="scratch root", assignee="worker",
             workspace_kind="scratch", triage=True,
-        )
+            body='(test body)', created_by='test')
         child_ids = kb.decompose_triage_task(
             conn, tid, root_assignee="orchestrator",
             children=[{"title": "s1"}], author="decomposer",
@@ -213,7 +213,7 @@ def test_decompose_per_child_workspace_override(kanban_home):
         tid = kb.create_task(
             conn, title="root", assignee="worker",
             workspace_kind="dir", workspace_path=proj, triage=True,
-        )
+            body='(test body)', created_by='test')
         child_ids = kb.decompose_triage_task(
             conn, tid, root_assignee="orchestrator",
             children=[

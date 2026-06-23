@@ -84,7 +84,7 @@ def test_run_slash_no_args_shows_usage(kanban_home):
 
 
 def test_run_slash_create_and_list(kanban_home):
-    out = kc.run_slash("create 'ship feature' --assignee alice")
+    out = kc.run_slash("create 'ship feature' --assignee alice --body '(test body)'")
     assert "Created" in out
     out = kc.run_slash("list")
     assert "ship feature" in out
@@ -95,7 +95,7 @@ def test_run_slash_create_worktree_path_and_branch(kanban_home, tmp_path):
     target = tmp_path / ".worktrees" / "t6-wire"
     target_arg = target.as_posix()
     out = kc.run_slash(
-        f"create 'ship worktree' --workspace worktree:{target_arg} --branch wt/t6-wire"
+        f"create 'ship worktree' --workspace worktree:{target_arg} --branch wt/t6-wire --body '(test body)'"
     )
     assert "Created" in out
 
@@ -108,19 +108,19 @@ def test_run_slash_create_worktree_path_and_branch(kanban_home, tmp_path):
 
 
 def test_run_slash_rejects_branch_without_worktree(kanban_home):
-    out = kc.run_slash("create 'bad branch' --workspace scratch --branch wt/bad")
+    out = kc.run_slash("create 'bad branch' --workspace scratch --branch wt/bad --body '(test body)'")
     assert "--branch is only valid with --workspace worktree" in out
 
 
 def test_run_slash_create_with_parent_and_cascade(kanban_home):
     # Parent then child via --parent
-    out1 = kc.run_slash("create 'parent' --assignee alice")
+    out1 = kc.run_slash("create 'parent' --assignee alice --body '(test body)'")
     # Extract the "t_xxxx" id from "Created t_xxxx (ready, ...)"
     import re
     m = re.search(r"(t_[a-f0-9]+)", out1)
     assert m
     p = m.group(1)
-    out2 = kc.run_slash(f"create 'child' --assignee bob --parent {p}")
+    out2 = kc.run_slash(f"create 'child' --assignee bob --parent {p} --body '(test body)'")
     assert "todo" in out2  # child starts as todo
 
     # Complete parent; list should promote child to ready
@@ -131,7 +131,7 @@ def test_run_slash_create_with_parent_and_cascade(kanban_home):
 
 
 def test_run_slash_show_includes_comments(kanban_home):
-    out = kc.run_slash("create 'x'")
+    out = kc.run_slash("create 'x' --body '(test body)'")
     import re
     tid = re.search(r"(t_[a-f0-9]+)", out).group(1)
     kc.run_slash(f"comment {tid} 'remember to include performance section'")
@@ -140,7 +140,7 @@ def test_run_slash_show_includes_comments(kanban_home):
 
 
 def test_run_slash_comment_max_len_trims_long_body(kanban_home):
-    out = kc.run_slash("create 'x'")
+    out = kc.run_slash("create 'x' --body '(test body)'")
     import re
     tid = re.search(r"(t_[a-f0-9]+)", out).group(1)
     kc.run_slash(f"comment {tid} '{'x' * 30}' --max-len 20")
@@ -150,7 +150,7 @@ def test_run_slash_comment_max_len_trims_long_body(kanban_home):
 
 
 def test_run_slash_block_unblock_cycle(kanban_home):
-    out = kc.run_slash("create 'x' --assignee alice")
+    out = kc.run_slash("create 'x' --assignee alice --body '(test body)'")
     import re
     tid = re.search(r"(t_[a-f0-9]+)", out).group(1)
     # Claim first so block() finds it running
@@ -160,7 +160,7 @@ def test_run_slash_block_unblock_cycle(kanban_home):
 
 
 def test_run_slash_json_output(kanban_home):
-    out = kc.run_slash("create 'jsontask' --assignee alice --json")
+    out = kc.run_slash("create 'jsontask' --assignee alice --json --body '(test body)'")
     payload = json.loads(out)
     assert payload["title"] == "jsontask"
     assert payload["assignee"] == "alice"
@@ -168,8 +168,8 @@ def test_run_slash_json_output(kanban_home):
 
 
 def test_run_slash_dispatch_dry_run_counts(kanban_home):
-    kc.run_slash("create 'a' --assignee alice")
-    kc.run_slash("create 'b' --assignee bob")
+    kc.run_slash("create 'a' --assignee alice --body '(test body)'")
+    kc.run_slash("create 'b' --assignee bob --body '(test body)'")
     out = kc.run_slash("dispatch --dry-run")
     assert "Spawned:" in out
 
@@ -186,8 +186,8 @@ def test_run_slash_context_output_format(kanban_home):
 
 
 def test_run_slash_tenant_filter(kanban_home):
-    kc.run_slash("create 'biz-a task' --tenant biz-a --assignee alice")
-    kc.run_slash("create 'biz-b task' --tenant biz-b --assignee alice")
+    kc.run_slash("create 'biz-a task' --tenant biz-a --assignee alice --body '(test body)'")
+    kc.run_slash("create 'biz-b task' --tenant biz-b --assignee alice --body '(test body)'")
     a = kc.run_slash("list --tenant biz-a")
     b = kc.run_slash("list --tenant biz-b")
     assert "biz-a task" in a and "biz-b task" not in a
@@ -200,15 +200,12 @@ def test_run_slash_session_filter(kanban_home):
     from hermes_cli import kanban_db as kb
     with kb.connect() as conn:
         kb.create_task(
-            conn, title="from sess-1 a", assignee="alice", session_id="sess-1"
-        )
+            conn, title="from sess-1 a", assignee="alice", session_id="sess-1", body='(test body)', created_by='test')
         kb.create_task(
-            conn, title="from sess-1 b", assignee="alice", session_id="sess-1"
-        )
+            conn, title="from sess-1 b", assignee="alice", session_id="sess-1", body='(test body)', created_by='test')
         kb.create_task(
-            conn, title="from sess-2", assignee="alice", session_id="sess-2"
-        )
-        kb.create_task(conn, title="cli only", assignee="alice")
+            conn, title="from sess-2", assignee="alice", session_id="sess-2", body='(test body)', created_by='test')
+        kb.create_task(conn, title="cli only", assignee="alice", body='(test body)', created_by='test')
     out_1 = kc.run_slash("list --session sess-1")
     out_2 = kc.run_slash("list --session sess-2")
     assert "from sess-1 a" in out_1
@@ -225,8 +222,7 @@ def test_kanban_list_json_includes_session_id(kanban_home):
     from hermes_cli import kanban_db as kb
     with kb.connect() as conn:
         kb.create_task(
-            conn, title="acp task", assignee="alice", session_id="acp-x"
-        )
+            conn, title="acp task", assignee="alice", session_id="acp-x", body='(test body)', created_by='test')
     raw = kc.run_slash("list --json")
     payload = json.loads(raw)
     assert any(
@@ -238,12 +234,12 @@ def test_kanban_list_json_includes_session_id(kanban_home):
 
 def test_run_slash_usage_error_returns_message(kanban_home):
     # Missing required argument for create
-    out = kc.run_slash("create")
+    out = kc.run_slash("create --body '(test body)'")
     assert "usage" in out.lower() or "error" in out.lower()
 
 
 def test_run_slash_assign_reassigns(kanban_home):
-    out = kc.run_slash("create 'x' --assignee alice")
+    out = kc.run_slash("create 'x' --assignee alice --body '(test body)'")
     import re
     tid = re.search(r"(t_[a-f0-9]+)", out).group(1)
     assert "Assigned" in kc.run_slash(f"assign {tid} bob")
@@ -252,8 +248,8 @@ def test_run_slash_assign_reassigns(kanban_home):
 
 
 def test_run_slash_link_unlink(kanban_home):
-    a = kc.run_slash("create 'a'")
-    b = kc.run_slash("create 'b'")
+    a = kc.run_slash("create 'a' --body '(test body)'")
+    b = kc.run_slash("create 'b' --body '(test body)'")
     import re
     ta = re.search(r"(t_[a-f0-9]+)", a).group(1)
     tb = re.search(r"(t_[a-f0-9]+)", b).group(1)
@@ -287,7 +283,7 @@ def test_board_override_is_isolated_per_concurrent_call(kanban_home, monkeypatch
     failures: list[str] = []
 
     def worker(board: str, title: str) -> None:
-        args = parser.parse_args(["kanban", "--board", board, "create", title])
+        args = parser.parse_args(["kanban", "--board", board, "create", title, "--body", "(test body)"])
         rc = kc.kanban_command(args)
         if rc != 0:
             failures.append(f"{board}:{rc}")
@@ -374,7 +370,7 @@ def test_run_slash_reclaim_running_task(kanban_home):
     import secrets
     from hermes_cli import kanban_db as kb
 
-    out1 = kc.run_slash("create 'stuck worker task' --assignee broken-model")
+    out1 = kc.run_slash("create 'stuck worker task' --assignee broken-model --body '(test body)'")
     m = re.search(r"(t_[a-f0-9]+)", out1)
     assert m
     tid = m.group(1)
@@ -412,7 +408,7 @@ def test_run_slash_reassign_with_reclaim_flag(kanban_home):
     import secrets
     from hermes_cli import kanban_db as kb
 
-    out1 = kc.run_slash("create 'switch model' --assignee orig")
+    out1 = kc.run_slash("create 'switch model' --assignee orig --body '(test body)'")
     m = re.search(r"(t_[a-f0-9]+)", out1)
     tid = m.group(1)
 
@@ -453,7 +449,7 @@ def test_run_slash_specify_end_to_end(kanban_home, monkeypatch):
     from unittest.mock import MagicMock
 
     # Create a triage task via the same slash surface.
-    create_out = kc.run_slash("create 'rough idea' --triage")
+    create_out = kc.run_slash("create 'rough idea' --triage --body '(test body)'")
     import re
     m = re.search(r"(t_[a-f0-9]+)", create_out)
     assert m, f"no task id in: {create_out!r}"

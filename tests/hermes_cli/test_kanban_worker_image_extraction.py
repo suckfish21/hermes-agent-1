@@ -54,7 +54,7 @@ def _add_task_with_body(body: str, *, title: str = "Look at this") -> str:
             body=body,
             assignee="worker-a",
             tenant=None,
-        )
+            created_by='test')
     finally:
         conn.close()
     return task_id
@@ -119,13 +119,19 @@ class TestExtractFromTaskBody:
         assert paths == []
         assert urls == []
 
-    def test_empty_body_is_safe(self, kanban_home):
-        tid = _add_task_with_body("")
-
-        body = _read_body(tid)
-        paths, urls = extract_image_refs(body)
-        assert paths == []
-        assert urls == []
+    def test_empty_body_is_rejected(self, kanban_home):
+        # Phantom-task guard (2026-06-23 incident) — empty bodies are
+        # rejected at create_task() rather than allowed to land in the DB
+        # and crash extract_image_refs. The old test name "is_safe"
+        # referred to the post-DB extractor; the new behavior prevents
+        # the row from existing in the first place.
+        import pytest
+        conn = kb.connect()
+        try:
+            with pytest.raises(ValueError, match="body is required"):
+                _add_task_with_body("")
+        finally:
+            conn.close()
 
 
 class TestBuildPartsFromTaskBody:

@@ -60,7 +60,7 @@ def client(kanban_home):
 
 
 def _make_task(conn, title="t") -> str:
-    return kb.create_task(conn, title=title)
+    return kb.create_task(conn, title=title, body='(test body)', created_by='test')
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +205,7 @@ def test_worker_context_no_attachments_section_when_empty(kanban_home):
 
 
 def _create_task_via_api(client) -> str:
-    r = client.post("/api/plugins/kanban/tasks", json={"title": "x"})
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "x", "body": "(test body)"})
     assert r.status_code == 200, r.text
     return r.json()["task"]["id"]
 
