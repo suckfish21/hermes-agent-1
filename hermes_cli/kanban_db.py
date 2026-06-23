@@ -2110,6 +2110,29 @@ def create_task(
     assignee = _canonical_assignee(assignee)
     if not title or not title.strip():
         raise ValueError("title is required")
+    # Phantom-task guard (Kanban flood 2026-06-23, incident note
+    # ~/.hermes/profiles/totum-operator/incidents/2026-06-23-task-flood.md).
+    # 54 bodyless rows were emitted across 4 waves. Wave 1 had
+    # ``body IS NULL``; waves 2-4 had ``body=''`` AND ``created_by=''``
+    # AND bypassed create_task() entirely. This guard catches the wave 1
+    # pattern (and any future caller that reaches create_task with empty
+    # identity / body) at the API layer — the watchdog in
+    # ``scripts/dispatcher_watchdog.sh`` is the secondary defense for
+    # rows that bypass the Python layer.
+    if body is None or not str(body).strip():
+        raise ValueError(
+            "body is required and must be non-empty; "
+            "phantom tasks with empty body flooded the kanban on 2026-06-23. "
+            "Pass a real task description (or use ``body='(no body)'`` if you "
+            "truly have nothing to say)."
+        )
+    if created_by is None or not str(created_by).strip():
+        raise ValueError(
+            "created_by is required and must be non-empty; "
+            "every task needs an authoring identity so the kanban can "
+            "trace accountability and the watchdog can attribute floods. "
+            "Pass a profile name, agent id, or human identifier."
+        )
     if initial_status not in VALID_INITIAL_STATUSES:
         raise ValueError(
             f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}"
@@ -5562,8 +5585,13 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
     # write_txn so can't nest). ``protocol_violation`` flags the
     # clean-exit-but-still-running case so we can trip the breaker
     # immediately instead of incrementing by 1.
-    crash_details: list[tuple[str, int, str, bool, str]] = []
-    # (task_id, pid, claimer, protocol_violation, error_text)
+    crash_details: list[tuple[str, int, str, bool, str, str]] = []
+    # (task_id, pid, claimer, protocol_violation, error_text, block_reason)
+    # ``error_text`` is the full sentence stored on task_runs.error (preserves
+    # backwards-compat with the ``LIKE '%protocol violation%'`` classifier used
+    # by t_562f15bc); ``block_reason`` is the parseable ``protocol-violation:``
+    # prefix written to tasks.last_failure_error so the new
+    # _scan_protocol_violation gap-detector can filter deterministically.
     with write_txn(conn):
         rows = conn.execute(
             "SELECT id, worker_pid, claim_lock, started_at FROM tasks "
@@ -5589,15 +5617,32 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
             pid = int(row["worker_pid"])
             kind, code = _classify_worker_exit(pid)
             rate_limited_exit = False
+            protocol_violation = False
+            block_reason = None  # only meaningful when crash_details captures this task
             if kind == "clean_exit":
                 # Worker subprocess returned 0 but its task is still
                 # ``running`` in the DB — it exited without calling
                 # ``kanban_complete`` / ``kanban_block``. Retrying won't
-                # help.
+                # help. Per SPEC-10 (t_2eff868e), this is a distinct
+                # outcome (``protocol_violation``), not a crash — the
+                # process exited cleanly, the worker just forgot to
+                # transition the task before exit. We surface it as its
+                # own ``task_runs.outcome`` value and stamp the
+                # auto-block reason with a parseable ``protocol-violation:``
+                # prefix so the gap-detection scanner can filter on it
+                # without a LIKE match against the full sentence.
                 protocol_violation = True
                 error_text = (
                     "worker exited cleanly (rc=0) without calling "
                     "kanban_complete or kanban_block — protocol violation"
+                )
+                # ``block_reason`` is what we write to tasks.last_failure_error
+                # — the auto-block reason column the operator sees. The full
+                # sentence stays on task_runs.error for backwards compat with
+                # the LIKE-based classifier in t_562f15bc.
+                block_reason = (
+                    "protocol-violation: worker exited cleanly (rc=0) "
+                    "without calling kanban_complete or kanban_block"
                 )
                 event_kind = "protocol_violation"
                 event_payload = {
@@ -5627,6 +5672,7 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
                 }
             else:
                 protocol_violation = False
+                block_reason = None
                 if kind == "nonzero_exit":
                     error_text = f"pid {pid} exited with code {code}"
                 elif kind == "signaled":
@@ -5646,10 +5692,28 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
                 (row["id"],),
             )
             if cur.rowcount == 1:
-                # Rate-limited requeues are a clean release, not a crash —
-                # record the run outcome as ``rate_limited`` so the board
-                # history doesn't show a phantom crash for a quota wall.
-                _run_outcome = "rate_limited" if rate_limited_exit else "crashed"
+                # Three distinct run-outcome values here:
+                #   * ``rate_limited``     — quota wall, NOT a crash; the
+                #                             task is fine, just defer.
+                #   * ``protocol_violation`` — clean rc=0 but the worker
+                #                             forgot to transition. NOT a
+                #                             process-level crash, but the
+                #                             task IS stuck and needs to be
+                #                             auto-blocked (failure_limit=1).
+                #   * ``crashed``           — actual process-level failure
+                #                             (nonzero exit, signal, etc).
+                # Distinguishing protocol_violation from crashed in the
+                # outcome column is the host-level fix for the
+                # protocol-violation rate metric (SPEC-10, t_2eff868e):
+                # the generic crash-rate scanner no longer counts these
+                # and the dedicated protocol-violation scanner owns the
+                # signal.
+                if rate_limited_exit:
+                    _run_outcome = "rate_limited"
+                elif protocol_violation:
+                    _run_outcome = "protocol_violation"
+                else:
+                    _run_outcome = "crashed"
                 run_id = _end_run(
                     conn, row["id"],
                     outcome=_run_outcome, status=_run_outcome,
@@ -5674,9 +5738,16 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
                     rate_limited.append(row["id"])
                 else:
                     crashed.append(row["id"])
+                    # ``block_reason`` is the auto-block text written to
+                    # ``tasks.last_failure_error``. For protocol_violation
+                    # rows it carries the parseable ``protocol-violation:``
+                    # prefix; for genuine crashes it's the same as
+                    # ``error_text`` (no prefix — keeps the legacy classifier
+                    # happy).
                     crash_details.append(
                         (row["id"], pid, row["claim_lock"],
-                         protocol_violation, error_text)
+                         protocol_violation, error_text,
+                         block_reason if block_reason is not None else error_text)
                     )
     # Outside the main txn: increment the unified failure counter for
     # each crashed task. If the breaker trips, the task transitions
@@ -5692,10 +5763,10 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
     if crash_details:
         # Fingerprint errors to detect systemic failures.
         _fp_counts: dict[str, int] = {}
-        for _, _, _, _, err_text in crash_details:
+        for _, _, _, _, err_text, _ in crash_details:
             fp = _error_fingerprint(err_text)
             _fp_counts[fp] = _fp_counts.get(fp, 0) + 1
-        for tid, pid, claimer, protocol_violation, error_text in crash_details:
+        for tid, pid, claimer, protocol_violation, error_text, block_reason in crash_details:
             fp = _error_fingerprint(error_text)
             is_systemic = (
                 not protocol_violation
@@ -5703,8 +5774,8 @@ def detect_crashed_workers(conn: sqlite3.Connection) -> list[str]:
             )
             tripped = _record_task_failure(
                 conn, tid,
-                error=error_text,
-                outcome="crashed",
+                error=block_reason,
+                outcome="protocol_violation" if protocol_violation else "crashed",
                 failure_limit=1 if (protocol_violation or is_systemic) else None,
                 release_claim=False,
                 end_run=False,
