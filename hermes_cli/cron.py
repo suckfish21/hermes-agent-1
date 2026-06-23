@@ -127,6 +127,16 @@ def cron_list(show_all: bool = False):
             last_run = job.get("last_run_at", "?")
             if last_status == "ok":
                 status_display = color("ok", Colors.GREEN)
+            elif last_status == "overdue":
+                # The "overdue" state is synthesized by cron/jobs.py's
+                # freshness overlay when a recurring job has missed its
+                # most recent expected fire time. Treat it as a soft
+                # warning (yellow) rather than a hard error (red) so
+                # operators can distinguish "the last run actually
+                # failed" from "nothing has run at all" at a glance.
+                status_display = color(
+                    f"overdue: {job.get('last_error', '?')}", Colors.YELLOW,
+                )
             else:
                 status_display = color(f"{last_status}: {job.get('last_error', '?')}", Colors.RED)
             print(f"    Last run:  {last_run}  {status_display}")

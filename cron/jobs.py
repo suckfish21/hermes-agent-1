@@ -216,12 +216,227 @@ def _schedule_display_for_job(job: Dict[str, Any]) -> str:
     return "?"
 
 
+# Multiplier for declaring a recurring job "overdue". A job whose most
+# recent expected fire time has passed and which has not run since then
+# is treated as stale on read. The disk record still says ``ok`` (we
+# don't rewrite history from a read-time check), but readers get a
+# fresh ``last_status = "overdue"`` plus a synthetic ``last_error``
+# describing the gap.
+#
+# This is computed against the *expected next fire time after the last
+# run*, NOT against ``age = now − last_run_at``. The latter is wrong for
+# cron schedules: a daily job that ran 33h ago has actually missed
+# today's 09:00 run (which was 6+ hours ago), but ``age = 1980m`` is
+# still under ``2 × period = 2880m``, so the simple "age > 2×" rule
+# silently approves a one-cycle gap. The right signal is "the scheduled
+# fire time has passed and we haven't caught up" — independent of how
+# many periods total have elapsed.
+OVERDUE_TOLERANCE = 0  # any missed fire time past the threshold qualifies
+
+# Small grace window around the expected fire time so a tick that fires
+# at exactly the expected second is not flagged overdue the moment the
+# next read happens (the tick has to write ``last_run_at`` after it
+# completes, and that write races with our freshness check).
+OVERDUE_GRACE_SECONDS = 60
+
+
+def _cron_schedule_period_minutes(schedule: Dict[str, Any]) -> Optional[float]:
+    """Return the nominal period of a schedule in minutes, or None if not recurring.
+
+    Recurring jobs (``interval`` / ``cron``) have a well-defined cadence; one-shot
+    jobs (``once``) do not and are never flagged overdue by the freshness check.
+    For ``cron`` schedules the period is approximated by stepping the next two
+    fire times with croniter — sufficient for the freshness comparison and
+    robust to all standard 5/6-field expressions. If croniter is missing or the
+    schedule is malformed, returns ``None`` (the check degrades to "no
+    freshness signal", which preserves the existing ``last_status``).
+    """
+    if not isinstance(schedule, dict):
+        return None
+    kind = schedule.get("kind")
+    if kind == "interval":
+        minutes = schedule.get("minutes")
+        try:
+            return float(minutes) if minutes and minutes > 0 else None
+        except (TypeError, ValueError):
+            return None
+    if kind == "cron":
+        if not HAS_CRONITER:
+            return None
+        expr = schedule.get("expr")
+        if not expr:
+            return None
+        try:
+            now = _hermes_now()
+            cron = croniter(expr, now)
+            first = cron.get_next(datetime)
+            second = cron.get_next(datetime)
+            period_seconds = (second - first).total_seconds()
+            return period_seconds / 60.0 if period_seconds > 0 else None
+        except Exception:
+            return None
+    # ``once`` and unknown kinds: not subject to freshness checks.
+    return None
+
+
+def _most_recent_missed_fire(
+    schedule: Dict[str, Any],
+    last_run_at: Optional[str],
+) -> Optional[datetime]:
+    """Return the most recent fire time that has already passed without
+    being satisfied by ``last_run_at``.
+
+    For an ``interval`` schedule with period ``P`` minutes and last run
+    at ``T``, the expected fire time is the largest ``T + kP`` (k >= 1)
+    that is still <= ``now`` (modulo grace). If we have run since then,
+    nothing was missed.
+
+    For a ``cron`` schedule, the expected fire time is the next fire
+    after ``last_run_at`` per croniter. If ``now`` is past it, we
+    missed it.
+
+    Returns ``None`` when no missed fire exists (healthy job) or when we
+    can't compute the schedule (e.g. croniter missing).
+    """
+    if not isinstance(schedule, dict):
+        return None
+    kind = schedule.get("kind")
+    now = _hermes_now()
+
+    if kind == "interval":
+        minutes = schedule.get("minutes")
+        try:
+            period = float(minutes) if minutes and minutes > 0 else None
+        except (TypeError, ValueError):
+            period = None
+        if period is None:
+            return None
+        if last_run_at:
+            try:
+                last = _ensure_aware(datetime.fromisoformat(last_run_at))
+            except (TypeError, ValueError):
+                return None
+            # Compute the most recent scheduled fire time at or before
+            # ``now`` (minus grace). If the job ran on schedule at
+            # ``last``, the next fire is ``last + period``. If we've been
+            # silent for multiple periods, keep stepping forward until
+            # the next step would overshoot — that gives us the most
+            # recent missed fire.
+            grace = timedelta(seconds=OVERDUE_GRACE_SECONDS)
+            expected = last + timedelta(minutes=period)
+            # Boundary case: expected is still in the grace window.
+            # Don't flag — the tick is presumably about to write.
+            if expected + grace > now:
+                return None
+            while expected + timedelta(minutes=period) <= now:
+                expected += timedelta(minutes=period)
+            return expected
+        return None
+
+    if kind == "cron":
+        if not HAS_CRONITER:
+            return None
+        expr = schedule.get("expr")
+        if not expr:
+            return None
+        try:
+            grace = timedelta(seconds=OVERDUE_GRACE_SECONDS)
+            if last_run_at:
+                last = _ensure_aware(datetime.fromisoformat(last_run_at))
+                # croniter's get_next returns the first fire time
+                # STRICTLY after the base. So one call gives us the
+                # next expected fire after last_run_at.
+                next_expected = croniter(expr, last).get_next(datetime)
+                # Boundary: in grace window — the tick is presumably
+                # about to write.
+                if next_expected + grace > now:
+                    return None
+                if now > next_expected:
+                    return next_expected
+                return None
+            # No last_run_at and the schedule has never been satisfied:
+            # compute the previous fire before now using period-minutes
+            # as the step.
+            period_minutes = _cron_schedule_period_minutes(schedule)
+            if period_minutes is None:
+                return None
+            probe = now - timedelta(minutes=period_minutes)
+            missed = croniter(expr, probe).get_next(datetime)
+            # ``get_next`` returns the first time STRICTLY after probe;
+            # since probe = now − period, that's the fire at or before
+            # now. If ``missed <= now`` and we're past the grace window
+            # for it, we missed it.
+            if missed + grace > now:
+                return None
+            if missed <= now:
+                return missed
+        except Exception:
+            return None
+        return None
+
+    return None
+
+
+def _apply_freshness_overlay(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Promote ``last_status`` from ``ok`` to ``overdue`` when a recurring
+    job has missed at least one scheduled fire time.
+
+    Pure read-time transformation — does NOT mutate disk state. The
+    invariant is: a recurring job whose most recent expected fire time
+    has passed without a corresponding ``last_run_at`` update cannot
+    truthfully be reported as healthy, regardless of what the last tick
+    wrote. Skipped when:
+
+      - the job has no ``last_run_at`` (never run yet)
+      - the job is paused, disabled, or already in a non-``ok`` state
+      - the schedule isn't recurring (one-shot jobs aren't expected to
+        keep firing — flagging them overdue would be a false positive)
+
+    Idempotent: re-running on an already-overdue job is a no-op for the
+    status field (the error string is regenerated with the current
+    missed-fire timestamp, but the verdict doesn't change).
+    """
+    if job.get("last_status") != "ok":
+        return job
+    if not job.get("enabled", True):
+        return job
+    state = job.get("state")
+    if state in {"paused", "completed", "error"}:
+        return job
+    last_run_at = job.get("last_run_at")
+    if not last_run_at:
+        return job
+    period = _cron_schedule_period_minutes(job.get("schedule") or {})
+    missed = _most_recent_missed_fire(job.get("schedule") or {}, last_run_at)
+    if missed is None:
+        return job
+    # Synthesize a presentation-layer overdue marker. ``last_status`` is
+    # mutated in place so downstream display code (``hermes_cli/cron.py``
+    # list/status) sees a single uniform field name; ``last_error`` is
+    # populated with a human-readable cause so dashboards and the
+    # platform digest can surface *why* the job looks stale.
+    job["last_status"] = "overdue"
+    overdue_minutes = (_hermes_now() - missed).total_seconds() / 60.0
+    period_str = f"{period:.0f}m" if period is not None else "?"
+    job["last_error"] = (
+        f"missed fire at {missed.isoformat()} "
+        f"({overdue_minutes:.0f}m late, interval={period_str})"
+    )
+    return job
+
+
 def _normalize_job_record(job: Dict[str, Any]) -> Dict[str, Any]:
     """Return a read-safe cron job shape for UI/API/tool/scheduler consumers.
 
     Older or hand-edited jobs can have nullable fields like ``prompt``,
     ``name``, or ``schedule_display``.  Keep storage untouched on read, but
     ensure consumers never crash while formatting or running those records.
+
+    Also applies the freshness overlay so any reader (CLI ``list`` /
+    ``status``, ``cronjob`` tool, dashboard, digest) sees a consistent
+    ``last_status`` value — including the synthetic ``overdue`` state
+    surfaced when a recurring job has missed its most recent expected
+    fire time.
     """
     normalized = _apply_skill_fields(job)
     job_id = _coerce_job_text(normalized.get("id"), "unknown")
@@ -248,7 +463,7 @@ def _normalize_job_record(job: Dict[str, Any]) -> Dict[str, Any]:
         state = "scheduled" if normalized.get("enabled", True) else "paused"
     normalized["state"] = state
 
-    return normalized
+    return _apply_freshness_overlay(normalized)
 
 
 def _secure_dir(path: Path):
