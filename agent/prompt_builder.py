@@ -1590,6 +1590,24 @@ def build_skills_system_prompt(
             + hidden_note
         )
 
+    # ── Skill drift warning (best-effort, fires once per process) ─────
+    # Surface — once per process boot, not once per call — cases where
+    # the same skill ships in multiple profiles with different SKILL.md
+    # bytes.  A warning, not an error: drifted installs must keep
+    # loading or we would brick the very agents we're trying to alert.
+    # See hermes_cli/skills_drift.py for the scanner; here we only log
+    # the summary so the operator sees the discrepancy in the boot
+    # transcript.
+    global _drift_warn_done
+    if not _drift_warn_done:
+        try:
+            from hermes_cli.skills_drift import warn_on_skill_drift
+            warn_on_skill_drift()
+        except Exception as _drift_exc:  # pragma: no cover — defensive
+            logger.debug("skill-drift startup warning raised: %s", _drift_exc)
+        finally:
+            _drift_warn_done = True
+
     # ── Store in LRU cache ────────────────────────────────────────────
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = result
@@ -1598,6 +1616,13 @@ def build_skills_system_prompt(
             _SKILLS_PROMPT_CACHE.popitem(last=False)
 
     return result
+
+
+# Process-scoped flag so the drift warning fires exactly once per
+# Python interpreter (i.e. per process boot, regardless of how many
+# times the skills prompt cache misses and recomputes).  Module-global
+# state is fine here — the scanner itself is read-only and idempotent.
+_drift_warn_done = False
 
 
 def build_nous_subscription_prompt(valid_tool_names: "set[str] | None" = None) -> str:

@@ -465,6 +465,9 @@ hermes skills install https://sharethis.chat/SKILL.md              # Direct URL 
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
 hermes skills list --source hub                   # List hub-installed skills
 hermes skills check                               # Check installed hub skills for upstream updates
+hermes skills drift-check                         # Detect skill drift across per-profile copies (see below)
+hermes skills drift-check --skill agent-handoff   # Scope the check to a single skill
+hermes skills drift-check --json                  # Machine-readable report for CI / audits
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
@@ -474,6 +477,56 @@ hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 ```
+
+### Detecting skill drift across profiles (`drift-check`)
+
+Each Hermes profile (`~/.hermes/profiles/<name>/skills/`) keeps its own
+copy of every installed skill. When you edit a skill in one profile but
+forget to mirror the change into the others, the copies silently drift
+out of sync — and downstream agents in the affected profiles run on
+stale instructions. `hermes skills drift-check` surfaces that case.
+
+The detector walks every per-profile skills tree, MD5-hashes each
+`SKILL.md`, and groups copies by skill name. Any skill whose copies do
+not all hash to the same value is reported as a finding, with the
+distinct MD5s and the list of profiles carrying each version.
+
+```bash
+hermes skills drift-check                          # Human-readable summary
+hermes skills drift-check --skill agent-handoff    # Scope to one skill
+hermes skills drift-check --json                   # Machine-readable (CI / audits)
+```
+
+Exit codes:
+
+- `0` — no drift detected.
+- `1` — drift detected; suitable for CI gates.
+
+Distinct from `hermes skills check` (which surfaces upstream hub
+updates) and `hermes skills list` (which is the skill inventory).
+This is the **integrity** check: same inventory of files, but each
+copy is verified to be byte-for-byte the same.
+
+A startup-time warning is also logged via the regular logger so the
+operator sees drift in the boot transcript without having to invoke
+the command explicitly. The warning is a warning, not an error —
+drifted installs continue to load so existing agents with the very
+problem being surfaced do not silently fail.
+
+Example output on a drifted install:
+
+```
+Skill drift detected across 14 profile(s), 203 skill(s) scanned, 24 drifted.
+
+agent-handoff — 3 distinct version(s):
+  3f2ff993846bca3cc5281b4324c9e743  code-craftsman
+  6c7d1e5b315a2ca843a25de2f03a8931  content-curator, fleet-coach, pm-interface, spec-writer, totum-build, totum-interface, totum-operator, totum-orchestrator, totum-runner, totum-t, vultr-bridge
+  fb0bf74c19cec9e8a8f3d9944a24ba22  wags
+```
+
+Drift is informational — fixing it is a separate, explicit action
+(collapse the per-profile copies into a single canonical copy, or
+replace stale copies with the canonical version).
 
 ### Supported hub sources
 

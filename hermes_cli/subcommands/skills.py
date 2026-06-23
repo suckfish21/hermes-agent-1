@@ -193,6 +193,37 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
         "name", help="Skill name to diff (e.g. google-workspace)"
     )
 
+    # Drift detector — surfaces cases where the same skill name ships in
+    # multiple profile copies with different SKILL.md content.  Distinct
+    # from `check` (which is hub update availability) and `list` (which
+    # is a skill inventory).  Exit non-zero on drift so CI can gate on it.
+    skills_drift_check = skills_subparsers.add_parser(
+        "drift-check",
+        aliases=["drift_check"],
+        help="Detect skill drift across per-profile skill copies",
+        description=(
+            "Walk every per-profile skills tree under the Hermes root and "
+            "report any skill whose SKILL.md content differs across copies. "
+            "Distinct content versions are grouped by MD5, with the list of "
+            "profiles carrying each version. Exits non-zero when drift is "
+            "found so CI pipelines can gate on it. The companion to "
+            "`hermes skills list` -- one is the inventory, this is the "
+            "integrity check."
+        ),
+    )
+    skills_drift_check.add_argument(
+        "--skill",
+        default=None,
+        metavar="NAME",
+        help="Only check this skill name (default: every skill on disk)",
+    )
+    skills_drift_check.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit the report as JSON instead of a human-readable summary",
+    )
+
     skills_opt_out = skills_subparsers.add_parser(
         "opt-out",
         help="Stop bundled skills from being seeded into this profile",

@@ -13,6 +13,7 @@ handler are thin wrappers that parse args and delegate.
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1695,6 +1696,12 @@ def skills_command(args) -> None:
         do_list_modified(as_json=getattr(args, "json", False))
     elif action == "diff":
         do_diff(args.name)
+    elif action == "drift-check":
+        from hermes_cli.skills_drift import run_drift_check
+        sys.exit(run_drift_check(
+            skill_filter=getattr(args, "skill", None),
+            as_json=getattr(args, "as_json", False),
+        ))
     elif action == "opt-out":
         do_opt_out(remove=getattr(args, "remove", False),
                    skip_confirm=getattr(args, "yes", False))

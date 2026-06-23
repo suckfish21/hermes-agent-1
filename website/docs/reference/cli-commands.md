@@ -1011,6 +1011,7 @@ Subcommands:
 | `inspect` | Preview a skill without installing it. |
 | `list` | List installed skills. |
 | `check` | Check installed hub skills for upstream updates. |
+| `drift-check` | Detect skill drift across per-profile skill copies. Reports distinct SKILL.md MD5s per skill and exits non-zero on drift. |
 | `update` | Reinstall hub skills with upstream changes when available. |
 | `audit` | Re-scan installed hub skills. |
 | `uninstall` | Remove a hub-installed skill. |
@@ -1036,6 +1037,8 @@ hermes skills install skills-sh/anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (single-file SKILL.md)
 hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
 hermes skills check
+hermes skills drift-check                         # detect SKILL.md drift across per-profile copies (exit 1 on drift)
+hermes skills drift-check --skill agent-handoff   # scope the check to one skill
 hermes skills update
 hermes skills config
 hermes skills reset google-workspace
