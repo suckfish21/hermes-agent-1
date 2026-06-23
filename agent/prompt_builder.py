@@ -1189,6 +1189,14 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
 
     Returns (is_compatible, frontmatter, description). On any error, returns
     (True, {}, "") to err on the side of showing the skill.
+
+    A blocking finding from ``hermes_cli.skill_loader.validate_skill_security``
+    (Telegram bot tokens, AWS access keys, GitHub PATs, prompt-injection
+    phrases) marks the skill as not compatible so it disappears from the
+    ``<available_skills>`` listing. The findings are logged so an operator
+    can audit what was hidden; the explicit-load path (``skill_view``)
+    also reads from the same scanner and surfaces the rule+line to the
+    caller.
     """
     try:
         raw = skill_file.read_text(encoding="utf-8")
@@ -1202,6 +1210,30 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
         # non-kanban users, s6-only skills outside the container). Explicit
         # loads (skill_view / --skills) bypass this — see skill_matches_environment.
         if not skill_matches_environment(frontmatter):
+            return False, frontmatter, ""
+
+        # Security gate: blocking findings (Telegram bot tokens, AWS keys,
+        # GitHub PATs, prompt-injection phrases) prevent the skill from
+        # loading. Non-blocking findings (URL allowlist, generic sk- keys)
+        # are logged but do not hide the skill.
+        try:
+            from hermes_cli.skill_loader import validate_skill_security
+
+            sec_ok, sec_findings = validate_skill_security(skill_file)
+        except Exception as e:
+            logger.debug("skill security scan unavailable for %s: %s", skill_file, e)
+            sec_ok, sec_findings = True, []
+
+        if not sec_ok:
+            logger.warning(
+                "Skill '%s' blocked by security scanner: %s",
+                skill_file,
+                "; ".join(
+                    f"{f.rule}@{f.line}({f.severity})"
+                    for f in sec_findings
+                    if f.severity == "block"
+                ),
+            )
             return False, frontmatter, ""
 
         return True, frontmatter, extract_skill_description(frontmatter)

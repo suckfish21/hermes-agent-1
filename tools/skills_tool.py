@@ -1175,6 +1175,60 @@ def skill_view(
                 ensure_ascii=False,
             )
 
+        # Security gate: blocking findings from the SKILL.md scanner prevent
+        # the skill from loading. The scanner catches Telegram bot tokens,
+        # AWS access keys, GitHub PATs, and prompt-injection phrases. The
+        # finding list is returned to the caller so the operator can act
+        # on it (fix the skill, broaden the allowlist, or quarantine the
+        # file). Flag-only findings (URL allowlist, generic sk- keys) do
+        # NOT block load — they are logged and returned as ``warnings``.
+        sec_ok = True
+        sec_blocking: list = []
+        sec_flags: list = []
+        try:
+            from hermes_cli.skill_loader import validate_skill_security
+
+            sec_ok, sec_findings = validate_skill_security(skill_md)
+            sec_blocking = [f for f in sec_findings if f.severity == "block"]
+            sec_flags = [f for f in sec_findings if f.severity == "flag"]
+        except Exception as e:
+            logger.debug("skill security scan unavailable for %s: %s", skill_md, e)
+
+        if not sec_ok:
+            logger.warning(
+                "Skill '%s' blocked by security scanner: %s",
+                name,
+                "; ".join(
+                    f"{f.rule}@{f.line}: {f.match}" for f in sec_blocking
+                ),
+            )
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"Skill '{name}' blocked by security scanner: "
+                        + "; ".join(
+                            f"{f.rule}@{f.line}: {f.match}" for f in sec_blocking
+                        )
+                    ),
+                    "readiness_status": SkillReadinessStatus.UNSUPPORTED.value,
+                    "security_findings": [f.to_dict() for f in sec_blocking],
+                    "hint": (
+                        "Inspect the SKILL.md, remove the embedded secret or "
+                        "prompt-injection phrase, then reload. "
+                        "Pass `validate_skill_security(path)` for a structured report."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        if sec_flags:
+            logger.info(
+                "Skill '%s' has %d non-blocking security finding(s): %s",
+                name,
+                len(sec_flags),
+                "; ".join(f"{f.rule}@{f.line}" for f in sec_flags),
+            )
+
         # Check if the skill is disabled by the user
         resolved_name = parsed_frontmatter.get("name", skill_md.parent.name)
         if _is_skill_disabled(resolved_name):
