@@ -69,17 +69,50 @@ def _resolve_root(root: Optional[Path]) -> Path:
 
 
 def _iter_skill_index_files(skills_dir: Path) -> Iterable[Path]:
-    """Yield every ``SKILL.md`` under ``skills_dir``, skipping exclusions.
+    """Yield every ``SKILL.md`` under ``skills_dir``, following symlinks.
+
+    The post-collapse layout produced by the agent-handoff sibling task
+    is symlinks: each per-profile ``skills/agent-handoff`` is a symlink
+    pointing at the canonical ``~/.hermes/skills/agent-handoff``.  A
+    naive ``Path.rglob("SKILL.md")`` does NOT follow symlinks and would
+    silently drop those copies — the scanner would then under-report
+    the population and a one-bad-canonical collapse would falsely
+    look "clean" across profiles.
+
+    We use ``os.walk(followlinks=True)`` so symlinked ``SKILL.md`` files
+    are visible, and track visited real-paths to break cycles in case
+    a profile points back at a sibling or the root (defensive: we don't
+    expect that layout, but the cost of one symlink loop on a 50-file
+    scan is bounded).
 
     Mirrors the conservative exclusion policy used by
     :mod:`agent.skill_utils` so we don't trip on hidden state directories.
     """
+    import os
+
     from agent.skill_utils import is_excluded_skill_path
 
     if not skills_dir.is_dir():
         return
     try:
-        for skill_md in skills_dir.rglob("SKILL.md"):
+        visited_real_paths: set = set()
+        for root_dir, dirs, files in os.walk(skills_dir, followlinks=True):
+            # Cycle guard: if we've already walked this real path, skip
+            # the whole subtree (defensive — symlink cycles are not part
+            # of the supported layout but a single bad symlink would
+            # otherwise hang the scan).
+            try:
+                real_dir = os.path.realpath(root_dir)
+            except OSError:
+                real_dir = root_dir
+            if real_dir in visited_real_paths:
+                dirs[:] = []
+                continue
+            visited_real_paths.add(real_dir)
+
+            if "SKILL.md" not in files:
+                continue
+            skill_md = Path(root_dir) / "SKILL.md"
             try:
                 if is_excluded_skill_path(skill_md):
                     continue

@@ -208,6 +208,71 @@ def test_post_collapse_state_reports_clean(tmp_path):
     assert report["scanned_skills"][0]["profiles"] == ["default"]
 
 
+def test_post_collapse_symlinked_copies_reported_across_profiles(tmp_path):
+    """Per-profile symlinks pointing at a canonical copy MUST all be seen.
+
+    The agent-handoff sibling task collapsed drift by symlinking each
+    per-profile ``skills/agent-handoff`` to ``<root>/skills/agent-handoff``.
+    The scanner MUST follow symlinks during the walk so a unified state
+    is correctly reported as "14 profiles, 1 MD5" instead of silently
+    dropping the symlinked copies and reporting "1 profile, 1 MD5".
+
+    Regression target: before the symlink-following fix, this test would
+    have reported ``profiles == ['default']`` instead of all 3.
+    """
+    root = tmp_path / ".hermes"
+    canonical = b"the one canonical content " * 100
+    # Canonical copy at the root.
+    (root / "skills" / "agent-handoff").mkdir(parents=True)
+    (root / "skills" / "agent-handoff" / "SKILL.md").write_bytes(canonical)
+    # Per-profile symlinks pointing back at the canonical.
+    for profile in ("p1", "p2", "p3"):
+        pdir = root / "profiles" / profile / "skills" / "agent-handoff"
+        pdir.mkdir(parents=True)
+        # SKILL.md inside is a symlink to the canonical file.
+        (pdir / "SKILL.md").symlink_to(
+            root / "skills" / "agent-handoff" / "SKILL.md"
+        )
+
+    with _scoped_root(root):
+        report = scan_skill_drift(skill_filter="agent-handoff")
+
+    assert report["ok"] is True
+    assert report["skills_scanned"] == 1
+    # All 4 profiles — the default + 3 symlinked — MUST appear.
+    profiles = report["scanned_skills"][0]["profiles"]
+    assert sorted(profiles) == ["default", "p1", "p2", "p3"]
+    assert len(profiles) == 4
+
+
+def test_symlink_cycle_does_not_hang(tmp_path):
+    """A symlink cycle MUST NOT hang the scanner.
+
+    Defensive: the supported layout has no cycles, but a single bad
+    symlink that points a profile's skills dir back at its own parent
+    would otherwise loop the walk forever.  The cycle guard in
+    ``_iter_skill_index_files`` must break it cleanly.
+    """
+    root = tmp_path / ".hermes"
+    canonical = b"the one canonical content " * 100
+    (root / "skills" / "agent-handoff").mkdir(parents=True)
+    (root / "skills" / "agent-handoff" / "SKILL.md").write_bytes(canonical)
+    # Build a symlink cycle: profiles/p1/skills -> profiles/p1 (itself).
+    p1_skills = root / "profiles" / "p1" / "skills"
+    p1_skills.mkdir(parents=True)
+    # Symlink a child of skills back at skills itself (a self-cycle).
+    (p1_skills / "loop").symlink_to(p1_skills)
+
+    with _scoped_root(root):
+        # If the cycle guard is broken, this would hang or recurse forever.
+        report = scan_skill_drift(skill_filter="agent-handoff")
+
+    # Scan completes and finds the canonical copy cleanly.
+    assert report["ok"] is True
+    assert report["skills_scanned"] == 1
+    assert report["scanned_skills"][0]["name"] == "agent-handoff"
+
+
 def test_default_only_install_reports_clean(tmp_path):
     """A single profile (the implicit default) with one skill is clean."""
     root = tmp_path / ".hermes"
