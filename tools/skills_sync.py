@@ -200,6 +200,98 @@ def _compute_relative_dest(skill_dir: Path, bundled_dir: Path) -> Path:
     return SKILLS_DIR / rel
 
 
+def _resolve_symlink_target(path: Path) -> Optional[Path]:
+    """If *path* is a symlink, return its resolved target. Otherwise None.
+
+    Returns the target's resolved absolute path (chain-followed). Broken
+    symlinks return None — the caller treats them the same as "not a link"
+    so the user-modified / user-deleted branches handle them naturally.
+
+    This is the building block for symlink-aware sync: the drift-collapse
+    procedure (t_c3bd2ebe) places per-profile symlinks at
+    ``~/.hermes/profiles/<name>/skills/<skill>`` pointing at the canonical
+    ``~/.hermes/skills/<skill>``. Sync must NOT clobber these with regular
+    directories when it walks the bundled tree.
+    """
+    try:
+        if not path.is_symlink():
+            return None
+        # os.readlink returns the raw link target string (relative or absolute).
+        # Path.resolve() handles both and chains multi-hop symlinks, which is
+        # what we want for hash comparison: a symlink to a symlink to canonical
+        # should resolve to the canonical, where _dir_hash() can compare.
+        return Path(os.path.realpath(str(path)))
+    except OSError:
+        # Symlink with unreadable target — treat as no link (caller's choice).
+        return None
+
+
+def _symlink_target_matches(dest: Path, bundled_skill_src: Path) -> bool:
+    """True if *dest* is a symlink pointing at content matching *bundled_skill_src*.
+
+    Used by sync_skills() to detect when a per-profile symlink (placed by the
+    drift-collapse procedure, see AP-4029) is already pointing at the canonical
+    bundled content and should be preserved rather than replaced with a regular
+    directory.
+
+    A symlink is "canonical" when:
+      - dest is a symlink (not a regular directory), AND
+      - its resolved target is a directory, AND
+      - the target's content hash equals the bundled source's content hash.
+
+    The content-hash check is the same test the rest of sync uses, so a symlink
+    pointing at a stale, modified, or unrelated target is correctly treated as
+    drift and replaced — only "points at current bundled content" is preserved.
+    """
+    target = _resolve_symlink_target(dest)
+    if target is None:
+        return False
+    try:
+        if not target.is_dir():
+            return False
+    except OSError:
+        return False
+    try:
+        return _dir_hash(target) == _dir_hash(bundled_skill_src)
+    except OSError:
+        return False
+
+
+def _maybe_unlink_drifted_symlink(dest: Path) -> bool:
+    """If *dest* is a symlink, remove it so the write path can replace it.
+
+    Returns True when a symlink was unlinked, False otherwise. Used by the
+    new-skill and update branches to handle the drift case: a per-profile
+    symlink pointing at content that does NOT match the current bundled
+    source. Without this, ``shutil.copytree`` would raise ``FileExistsError``
+    on the existing symlink entry, the write would silently fail, and the
+    symlink would persist pointing at stale content.
+
+    Broken symlinks (``dest.is_symlink() == True`` but the target is gone) are
+    unlinked too — the orphan-recovery above handles the case where a .bak
+    exists, and otherwise the user's copy is genuinely missing.
+
+    Symlinks pointing at canonical content are NOT touched here — that case
+    is the previous branch (``_symlink_target_matches``).
+    """
+    try:
+        if not dest.is_symlink():
+            return False
+    except OSError:
+        return False
+    try:
+        # os.unlink removes the symlink itself, not the target. Path.unlink
+        # behaves the same way on POSIX when the path is a symlink.
+        dest.unlink()
+        logger.debug("Unlinked drifted symlink at %s before replace", dest)
+        return True
+    except OSError as e:
+        # If we cannot remove the symlink, leave it — the sync will surface
+        # the FileExistsError below and the user can clean up manually.
+        logger.warning("Could not unlink drifted symlink %s: %s", dest, e)
+        return False
+
+
 def _dir_hash(directory: Path) -> str:
     """Compute a hash of all file contents in a directory for change detection."""
     hasher = hashlib.md5()
@@ -457,7 +549,11 @@ def sync_skills(quiet: bool = False) -> dict:
 
     Returns:
         dict with keys: copied (list), updated (list), skipped (int),
-                        user_modified (list), cleaned (list), total_bundled (int)
+                        user_modified (list), cleaned (list), total_bundled (int),
+                        preserved_symlinks (list — skill names whose on-disk
+                        entry is a symlink to canonical content and was left
+                        untouched), suppressed (list — curator-pruned skills
+                        skipped on this run).
     """
     # Opt-out: a profile (named or the default ~/.hermes) that wrote the
     # .no-bundled-skills marker gets zero bundled-skill seeding. Returning the
@@ -471,6 +567,7 @@ def sync_skills(quiet: bool = False) -> dict:
             "copied": [], "updated": [], "skipped": 0,
             "user_modified": [], "cleaned": [], "total_bundled": 0,
             "optional_provenance_backfilled": [], "skipped_opt_out": True,
+            "preserved_symlinks": [],
         }
 
     bundled_dir = _get_bundled_dir()
@@ -478,7 +575,7 @@ def sync_skills(quiet: bool = False) -> dict:
         return {
             "copied": [], "updated": [], "skipped": 0,
             "user_modified": [], "cleaned": [], "suppressed": [], "total_bundled": 0,
-            "optional_provenance_backfilled": [],
+            "optional_provenance_backfilled": [], "preserved_symlinks": [],
         }
 
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -491,6 +588,7 @@ def sync_skills(quiet: bool = False) -> dict:
     updated = []
     user_modified = []
     suppressed_skipped: List[str] = []
+    preserved_symlinks: List[str] = []
     skipped = 0
 
     for skill_name, skill_src in bundled_skills:
@@ -524,9 +622,46 @@ def sync_skills(quiet: bool = False) -> dict:
                     exc_info=True,
                 )
 
+        # ── Symlink preservation (AP-4029) ──
+        # The drift-collapse procedure (t_c3bd2ebe) places a relative
+        # symlink at the per-profile dest path, pointing at the canonical
+        # bundled content. Without this guard, ``shutil.copytree`` (the new
+        # skill path) and the ``shutil.move`` + ``shutil.copytree`` pair
+        # (the update path) would silently replace the symlink with a
+        # regular directory, undoing the collapse on the next sync.
+        #
+        # A symlink is preserved only when its resolved target carries the
+        # same content hash as the bundled source — i.e. it points at the
+        # canonical copy. Symlinks pointing elsewhere (drift, hub-installed,
+        # stale hand-rolled) fall through to the normal sync logic and are
+        # replaced with the correct bundled content. Broken symlinks fall
+        # through too: the orphan-recovery above may already have restored
+        # them, or the user-deleted branch below will handle them.
+        if _symlink_target_matches(dest, skill_src):
+            preserved_symlinks.append(skill_name)
+            skipped += 1
+            # Record the current bundled hash so a future bundled change is
+            # detectable. Without this, a symlinked entry would stay
+            # manifest-less and the next sync would try to "copy" it again,
+            # recreating the clobber path we are guarding against.
+            manifest[skill_name] = bundled_hash
+            if not quiet:
+                print(f"  ⇢ {skill_name} (preserved symlink to canonical)")
+            continue
+
         if skill_name not in manifest:
             # ── New skill — never offered before ──
             try:
+                # Drift case (AP-4029): dest is a symlink pointing at content
+                # that does not match the bundled source. ``dest.exists()``
+                # below would return True, the code would skip the copy as
+                # "user already has it", and the drifted symlink would
+                # persist pointing at the wrong content. Unlink it first so
+                # the copy branch below actually writes the bundled source.
+                # Preserved-symlink symlinks are caught earlier in this loop
+                # and have already continued — we only get here if the
+                # symlink target does NOT match bundled.
+                _maybe_unlink_drifted_symlink(dest)
                 if dest.exists():
                     # User already has a skill with the same name — don't overwrite.
                     # Only baseline in the manifest when the on-disk copy is
@@ -692,6 +827,7 @@ def sync_skills(quiet: bool = False) -> dict:
         "suppressed": suppressed_skipped,
         "total_bundled": len(bundled_skills),
         "optional_provenance_backfilled": optional_provenance_backfilled,
+        "preserved_symlinks": preserved_symlinks,
     }
 
 

@@ -1257,6 +1257,11 @@ def do_reset(name: str, restore: bool = False,
         c.print(f"[dim]Copied: {', '.join(synced['copied'])}[/]")
     if synced.get("updated"):
         c.print(f"[dim]Updated: {', '.join(synced['updated'])}[/]")
+    if synced.get("preserved_symlinks"):
+        c.print(
+            f"[dim]Preserved symlinks: "
+            f"{', '.join(synced['preserved_symlinks'])}[/]"
+        )
     c.print()
 
     if invalidate_cache:

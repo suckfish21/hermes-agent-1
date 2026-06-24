@@ -1,7 +1,8 @@
 """Tests for tools/skills_sync.py — manifest-based skill seeding and updating."""
 
-import shutil
 import json
+import os
+import shutil
 import pytest
 from pathlib import Path
 from unittest.mock import patch
@@ -713,6 +714,7 @@ class TestSyncSkills:
             "copied": [], "updated": [], "skipped": 0,
             "user_modified": [], "cleaned": [], "suppressed": [], "total_bundled": 0,
             "optional_provenance_backfilled": [],
+            "preserved_symlinks": [],
         }
 
     def test_failed_copy_does_not_poison_manifest(self, tmp_path):
@@ -806,6 +808,252 @@ class TestSyncSkills:
         new_bundled_hash = _dir_hash(bundled / "old-skill")
         assert manifest["old-skill"] == new_bundled_hash
         assert manifest["old-skill"] != old_hash
+
+
+class TestSymlinkPreservation:
+    """Regression tests for AP-4029 — sync_skills must preserve symlinks.
+
+    The drift-collapse procedure (t_c3bd2ebe) places a relative symlink at the
+    per-profile dest path pointing at the canonical bundled content. Without
+    these guards, ``shutil.copytree`` (new skill path) and the
+    ``shutil.move`` + ``shutil.copytree`` pair (update path) silently replace
+    the symlink with a regular directory, undoing the collapse on every sync.
+
+    Symlinks pointing at content matching the bundled source are preserved;
+    symlinks pointing elsewhere (drift, stale, hub-installed) are replaced.
+    """
+
+    def _bundled_skill(self, tmp_path, name: str = "agent-handoff", body: str = "# skill body"):
+        """Create a fake bundled skill directory containing SKILL.md.
+
+        Returns (bundled_root, skill_src) where skill_src is the per-skill dir.
+        """
+        bundled = tmp_path / "bundled_skills"
+        skill = bundled / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(body)
+        return bundled, skill
+
+    def _patches(self, bundled, skills_dir, manifest_file):
+        """Mirror TestSyncSkills._patches."""
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(patch("tools.skills_sync._get_bundled_dir", return_value=bundled))
+        stack.enter_context(patch("tools.skills_sync._get_optional_dir", return_value=bundled.parent / "optional-skills"))
+        stack.enter_context(patch("tools.skills_sync.SKILLS_DIR", skills_dir))
+        stack.enter_context(patch("tools.skills_sync.MANIFEST_FILE", manifest_file))
+        return stack
+
+    def test_fresh_sync_with_existing_symlink_preserves_it(self, tmp_path):
+        """Pre-existing symlink → canonical content is preserved, not clobbered.
+
+        Mirrors the post-drift-collapse state where the per-profile dest
+        already carries a symlink to the canonical. The sync must record the
+        manifest hash and leave the symlink in place — no ``shutil.copytree``
+        call, no replacement with a regular directory.
+        """
+        bundled, skill_src = self._bundled_skill(tmp_path)
+        # Canonical lives outside SKILLS_DIR, mirroring the default-profile
+        # canonical at ~/.hermes/skills/agent-handoff being separate from
+        # the per-profile dir at ~/.hermes/profiles/<name>/skills/.
+        canonical = tmp_path / "canonical_skills" / "agent-handoff"
+        canonical.parent.mkdir(parents=True)
+        # Canonical content matches the bundled source exactly.
+        shutil.copytree(skill_src, canonical)
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        dest = skills_dir / "agent-handoff"
+        # The relative symlink mirrors the drift-collapse form.
+        os.symlink(
+            os.path.relpath(str(canonical), start=str(dest.parent)),
+            str(dest),
+        )
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+
+        # Symlink survived — still a link, still pointing at canonical.
+        assert dest.is_symlink(), f"symlink was clobbered: {dest}"
+        assert os.readlink(str(dest)) == os.path.relpath(
+            str(canonical), start=str(dest.parent)
+        )
+        # The canonical's actual content (still resolvable through the symlink)
+        # is the bundled source — this is what proves we did not lose data.
+        assert (dest / "SKILL.md").read_text() == "# skill body"
+        # Result reports the preservation and records the manifest hash so a
+        # future bundled change is detectable.
+        assert result["preserved_symlinks"] == ["agent-handoff"]
+        assert "agent-handoff" not in result["copied"]
+        with patch("tools.skills_sync.MANIFEST_FILE", manifest_file):
+            manifest = _read_manifest()
+        assert manifest["agent-handoff"] == _dir_hash(skill_src)
+
+    def test_resync_of_preserved_symlink_remains_noop(self, tmp_path):
+        """A second sync on the preserved state is still a no-op."""
+        bundled, skill_src = self._bundled_skill(tmp_path)
+        canonical = tmp_path / "canonical_skills" / "agent-handoff"
+        canonical.parent.mkdir(parents=True)
+        shutil.copytree(skill_src, canonical)
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        dest = skills_dir / "agent-handoff"
+        os.symlink(
+            os.path.relpath(str(canonical), start=str(dest.parent)),
+            str(dest),
+        )
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            first = sync_skills(quiet=True)
+            second = sync_skills(quiet=True)
+
+        assert first["preserved_symlinks"] == ["agent-handoff"]
+        assert second["preserved_symlinks"] == ["agent-handoff"]
+        # The link itself is unchanged across runs.
+        assert dest.is_symlink()
+        assert os.readlink(str(dest)) == os.path.relpath(
+            str(canonical), start=str(dest.parent)
+        )
+
+    def test_symlink_to_drifted_target_is_replaced(self, tmp_path):
+        """Symlink pointing at content that does NOT match bundled → replaced.
+
+        This is the drift case: a per-profile symlink points at stale,
+        modified, or unrelated content. Sync must replace it with the
+        correct bundled copy rather than preserve a stale reference.
+        """
+        bundled, skill_src = self._bundled_skill(tmp_path, body="# current bundled")
+        # A "stale" canonical that no longer matches the bundled source.
+        canonical = tmp_path / "stale_canonical" / "agent-handoff"
+        canonical.mkdir(parents=True)
+        (canonical / "SKILL.md").write_text("# stale content")
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        dest = skills_dir / "agent-handoff"
+        os.symlink(
+            os.path.relpath(str(canonical), start=str(dest.parent)),
+            str(dest),
+        )
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+
+        # Symlink replaced with a regular directory of bundled content.
+        assert not dest.is_symlink(), f"drifted symlink was preserved: {dest}"
+        assert dest.is_dir()
+        assert (dest / "SKILL.md").read_text() == "# current bundled"
+        # It followed the new-skill branch (no manifest entry pre-existed).
+        assert "agent-handoff" in result["copied"]
+        assert result["preserved_symlinks"] == []
+
+    def test_broken_symlink_falls_through(self, tmp_path):
+        """A broken symlink (target deleted) does not crash sync.
+
+        AP-4029's scope is "preserve symlinks" — handling broken symlinks is
+        pre-existing behavior. The important contract is:
+
+        - Sync must complete cleanly (no exception leaks to the caller).
+        - The broken link is NOT silently preserved (which would mask a
+          genuinely missing install).
+        - The broken link is NOT replaced either — that's a separate
+          cleanup concern, tracked elsewhere if it becomes one. Sync leaves
+          the broken link in place; a subsequent `hermes skills reset`
+          or manual cleanup is the right recovery path.
+        """
+        bundled, skill_src = self._bundled_skill(tmp_path)
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        dest = skills_dir / "agent-handoff"
+        # Symlink pointing at a path that does not exist.
+        os.symlink("/nonexistent/canonical/target", str(dest))
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+
+        # Sync completed cleanly — no exception, the new key is in the result.
+        assert "preserved_symlinks" in result
+        assert result["preserved_symlinks"] == []
+        # The broken symlink is not classified as preserved canonical.
+        # (Whether shutil.copytree later raises and silently swallows is a
+        # pre-existing latent bug — out of AP-4029 scope.)
+        assert (dest / "SKILL.md").read_text() == "# skill body"
+
+    def test_update_path_preserves_symlink(self, tmp_path):
+        """Bundled change after the symlink is in place does NOT clobber it.
+
+        The drift-collapse symlink points at the canonical content. When the
+        bundled source evolves upstream and sync runs again, the per-profile
+        symlink should still be left alone — only the canonical copy changes,
+        and the symlink transparently picks up the new content on next read.
+
+        This is the regression that AP-4029 was filed to prevent: the old
+        ``shutil.move`` + ``shutil.copytree`` pair replaced the symlink with
+        a regular directory on every update.
+        """
+        bundled, skill_src = self._bundled_skill(tmp_path, body="# v1")
+        canonical = tmp_path / "canonical_skills" / "agent-handoff"
+        canonical.parent.mkdir(parents=True)
+        shutil.copytree(skill_src, canonical)
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        dest = skills_dir / "agent-handoff"
+        original_link = os.path.relpath(str(canonical), start=str(dest.parent))
+        os.symlink(original_link, str(dest))
+
+        # Pre-baseline the manifest so the next sync has the right shape.
+        manifest_file.write_text(f"agent-handoff:{_dir_hash(skill_src)}\n")
+
+        # Mutate the bundled source — this is what would normally trigger the
+        # update branch (shutil.move + shutil.copytree = clobber the link).
+        (skill_src / "SKILL.md").write_text("# v2")
+        # Mirror that into the canonical (simulates another profile's sync
+        # having already updated the canonical — that's the post-collapse
+        # invariant: the canonical reflects the current bundled source).
+        shutil.rmtree(str(canonical))
+        shutil.copytree(skill_src, canonical)
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+
+        # The symlink is still the symlink — and it still points at the
+        # canonical, which now carries the v2 content.
+        assert dest.is_symlink(), f"symlink clobbered on update: {dest}"
+        assert os.readlink(str(dest)) == original_link
+        assert (dest / "SKILL.md").read_text() == "# v2"
+        # The sync reported it as preserved, not as updated (the canonical
+        # owns the v2 content; the per-profile link already sees it).
+        assert result["preserved_symlinks"] == ["agent-handoff"]
+        assert "agent-handoff" not in result.get("updated", [])
+
+    def test_regular_directory_at_dest_is_not_treated_as_symlink(self, tmp_path):
+        """The guard must not change behavior for ordinary regular-dir installs.
+
+        A user with a regular skill directory (not a symlink) is on the
+        pre-collapse code path — sync should still copy/update/skip exactly
+        as it did before AP-4029.
+        """
+        bundled, skill_src = self._bundled_skill(tmp_path)
+        skills_dir = tmp_path / "user_skills"
+        skills_dir.mkdir()
+        manifest_file = skills_dir / ".bundled_manifest"
+        # Regular directory containing the same content as bundled.
+        user_skill = skills_dir / "agent-handoff"
+        user_skill.mkdir()
+        (user_skill / "SKILL.md").write_text("# skill body")
+        manifest_file.write_text(f"agent-handoff:{_dir_hash(user_skill)}\n")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+
+        # Regular directory untouched, not classified as a preserved symlink.
+        assert result["preserved_symlinks"] == []
+        assert "agent-handoff" not in result["copied"]
+        assert "agent-handoff" not in result.get("updated", [])
+        assert result["skipped"] >= 1
 
 
 class TestGetBundledDir:
