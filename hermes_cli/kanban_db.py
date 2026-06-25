@@ -836,6 +836,11 @@ class Task:
     # set the env var. Lets clients render a per-session board without
     # relying on tenant + time-window heuristics.
     session_id: Optional[str] = None
+    # OKR cross-reference id (e.g. ``OBJ-001``). NULL when the task isn't
+    # tracked under a specific objective — the common case for tasks that
+    # are part of routine maintenance rather than a quarterly OKR. The
+    # dashboard uses this to roll task progress up into the objective.
+    objective_id: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Task":
@@ -910,6 +915,9 @@ class Task:
             ),
             session_id=(
                 row["session_id"] if "session_id" in keys else None
+            ),
+            objective_id=(
+                row["objective_id"] if "objective_id" in keys else None
             ),
         )
 
@@ -1071,7 +1079,16 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- for tasks created from the CLI, dashboard, or any path that doesn't
     -- set the env var. Indexed so per-session list queries stay cheap on
     -- larger boards.
-    session_id           TEXT
+    session_id           TEXT,
+    -- OKR cross-reference. Lets operators link a kanban task to a row
+    -- in ``objectives.yaml`` so progress rolls up into the objective
+    -- dashboard. NULL = unlinked (the common case for tasks that aren't
+    -- part of a tracked OKR). Indexed for ``WHERE objective_id = ?``
+    -- reverse lookups (e.g. "show me every task tied to OBJ-001"). The
+    -- ``WHERE objective_id IS NULL`` path stays index-eligible via a
+    -- partial index if the dashboard ever needs it; for now the planner
+    -- just filters NULLs in Python after the indexed scan.
+    objective_id         TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -1883,6 +1900,17 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
             conn, "tasks", "session_id", "session_id TEXT"
         )
 
+    if "objective_id" not in cols:
+        # OKR cross-reference id (e.g. ``OBJ-001``). Lets operators link a
+        # kanban task to a row in ``objectives.yaml`` so progress rolls up
+        # into the objective dashboard. NULL = unlinked (the common case
+        # for tasks that aren't part of a tracked OKR). Indexed so the
+        # dashboard's "show every task tied to OBJ-X" reverse lookup
+        # stays cheap even on large boards.
+        _add_column_if_missing(
+            conn, "tasks", "objective_id", "objective_id TEXT"
+        )
+
     # Indexes over additive ``tasks`` columns must be created after the
     # columns exist. Keeping them in SCHEMA_SQL breaks legacy boards: SQLite
     # parses each statement in ``executescript`` against the live schema, so a
@@ -1896,6 +1924,9 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_tasks_session_id ON tasks(session_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_objective_id ON tasks(objective_id)"
     )
 
     # task_events gained a run_id column; back-fill it as NULL for
@@ -2261,6 +2292,7 @@ def create_task(
     goal_max_turns: Optional[int] = None,
     initial_status: str = "running",
     session_id: Optional[str] = None,
+    objective_id: Optional[str] = None,
     board: Optional[str] = None,
 ) -> str:
     """Create a new task and optionally link it under parent tasks.
@@ -2303,6 +2335,13 @@ def create_task(
     if branch_name and workspace_kind != "worktree":
         raise ValueError("branch_name is only valid for worktree workspaces")
     parents = tuple(p for p in parents if p)
+
+    # Normalise objective_id: strip whitespace, treat empty / blank as
+    # "not linked" (None) so callers can pass an unset env var or a
+    # blank-form input without ending up with the literal string "None"
+    # stored against the row.
+    if objective_id is not None:
+        objective_id = str(objective_id).strip() or None
 
     # Normalise + validate skills: strip whitespace, drop empties, dedupe
     # (preserving order). Refuse commas inside a single name so we don't
@@ -2425,8 +2464,9 @@ def create_task(
                         id, title, body, assignee, status, priority,
                         created_by, created_at, workspace_kind, workspace_path,
                         branch_name, tenant, idempotency_key, max_runtime_seconds,
-                        skills, max_retries, goal_mode, goal_max_turns, session_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        skills, max_retries, goal_mode, goal_max_turns,
+                        session_id, objective_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id,
@@ -2448,6 +2488,7 @@ def create_task(
                         1 if goal_mode else 0,
                         int(goal_max_turns) if goal_max_turns is not None else None,
                         session_id,
+                        objective_id,
                     ),
                 )
                 for pid in parents:
@@ -2467,6 +2508,7 @@ def create_task(
                         "branch_name": branch_name,
                         "skills": list(skills_list) if skills_list else None,
                         "goal_mode": bool(goal_mode) or None,
+                        "objective_id": objective_id,
                     },
                 )
             return task_id
@@ -2522,6 +2564,7 @@ def list_tasks(
     order_by: Optional[str] = None,
     workflow_template_id: Optional[str] = None,
     current_step_key: Optional[str] = None,
+    objective_id: Optional[str] = None,
 ) -> list[Task]:
     query = "SELECT * FROM tasks WHERE 1=1"
     params: list[Any] = []
@@ -2545,6 +2588,14 @@ def list_tasks(
     if current_step_key is not None:
         query += " AND current_step_key = ?"
         params.append(current_step_key)
+    if objective_id is not None:
+        # Mirror the same trim semantics as ``create_task``: a blank
+        # filter is treated as "no filter" so an unset env var doesn't
+        # accidentally exclude every task.
+        normalised = str(objective_id).strip()
+        if normalised:
+            query += " AND objective_id = ?"
+            params.append(normalised)
     if not include_archived and status != "archived":
         query += " AND status != 'archived'"
     if order_by is not None:
@@ -7562,6 +7613,12 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     lines.append(f"Status:   {task.status}")
     if task.tenant:
         lines.append(f"Tenant:   {task.tenant}")
+    if task.objective_id:
+        # OKR cross-reference. Surfaced so a worker knows which
+        # objective this task rolls up into and can flag if their work
+        # drifts from the objective's intent. Omitted when unlinked —
+        # routine maintenance tasks don't need this header.
+        lines.append(f"Objective: {task.objective_id}")
     lines.append(f"Workspace: {task.workspace_kind} @ {task.workspace_path or '(unresolved)'}")
     if task.max_runtime_seconds is not None:
         terminal_timeout = _worker_terminal_timeout_env(

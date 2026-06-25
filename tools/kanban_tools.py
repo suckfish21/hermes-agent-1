@@ -327,6 +327,7 @@ def _task_summary_dict(kb, conn, task) -> dict[str, Any]:
         "completed_at": task.completed_at,
         "current_run_id": task.current_run_id,
         "model_override": task.model_override,
+        "objective_id": task.objective_id,
         "parents": parents,
         "children": children,
         "parent_count": len(parents),
@@ -372,6 +373,7 @@ def _handle_show(args: dict, **kw) -> str:
                     "result": t.result,
                     "current_run_id": t.current_run_id,
                     "model_override": t.model_override,
+                    "objective_id": t.objective_id,
                 }
 
             def _run_dict(r):
@@ -788,6 +790,7 @@ def _handle_create(args: dict, **kw) -> str:
     if goal_bool_error:
         return tool_error(goal_bool_error)
     goal_max_turns = args.get("goal_max_turns")
+    objective_id = args.get("objective_id")
     if isinstance(parents, str):
         parents = [parents]
     if not isinstance(parents, (list, tuple)):
@@ -831,6 +834,7 @@ def _handle_create(args: dict, **kw) -> str:
                 initial_status=str(initial_status),
                 created_by=os.environ.get("HERMES_PROFILE") or "worker",
                 session_id=session_id,
+                objective_id=objective_id,
             )
             new_task = kb.get_task(conn, new_tid)
             subscribed = _maybe_auto_subscribe(conn, new_tid)
@@ -1411,6 +1415,15 @@ KANBAN_CREATE_SCHEMA = {
                     "continuation turns the worker may take before the task "
                     "is blocked for review. Ignored unless goal_mode is "
                     "true. Defaults to the goal-engine default (20)."
+                ),
+            },
+            "objective_id": {
+                "type": "string",
+                "description": (
+                    "OKR cross-reference id (e.g. 'OBJ-001'). Links the "
+                    "task to a row in objectives.yaml so progress rolls up "
+                    "into the OKR dashboard. Omit (or pass a blank string) "
+                    "to leave the task unlinked."
                 ),
             },
             "board": _board_schema_prop(),

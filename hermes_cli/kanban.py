@@ -79,6 +79,7 @@ def _task_to_dict(t: kb.Task) -> dict[str, Any]:
         "session_id": t.session_id,
         "workflow_template_id": t.workflow_template_id,
         "current_step_key": t.current_step_key,
+        "objective_id": t.objective_id,
     }
 
 
@@ -316,6 +317,12 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
                           help="Branch name for worktree tasks, e.g. wt/t6-wire")
     p_create.add_argument("--tenant", default=None, help="Tenant namespace")
     p_create.add_argument("--priority", type=int, default=0, help="Priority tiebreaker")
+    p_create.add_argument(
+        "--objective-id", default=None, metavar="OBJ-ID",
+        help="OKR cross-reference id (e.g. OBJ-001). Links this task to a "
+             "row in objectives.yaml so progress rolls up into the OKR "
+             "dashboard. Omit to leave unlinked (the default).",
+    )
     p_create.add_argument("--triage", action="store_true",
                           help="Park in triage — a specifier will flesh out the spec and promote to todo")
     p_create.add_argument("--idempotency-key", default=None,
@@ -416,6 +423,13 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
         dest="current_step_key",
         metavar="KEY",
         help="Restrict to tasks with this current_step_key",
+    )
+    p_list.add_argument(
+        "--objective-id",
+        default=None,
+        metavar="OBJ-ID",
+        help="Restrict to tasks linked to this OKR objective id "
+             "(e.g. --objective-id OBJ-001). Use a blank value to disable.",
     )
 
     # --- show ---
@@ -1331,6 +1345,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
             initial_status=getattr(args, "initial_status", "running"),
+            objective_id=getattr(args, "objective_id", None),
         )
         task = kb.get_task(conn, task_id)
     if getattr(args, "json", False):
@@ -1401,6 +1416,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             order_by=getattr(args, "sort", None),
             workflow_template_id=args.workflow_template_id,
             current_step_key=args.current_step_key,
+            objective_id=getattr(args, "objective_id", None),
         )
     if getattr(args, "json", False):
         print(json.dumps([_task_to_dict(t) for t in tasks], indent=2, ensure_ascii=False))
