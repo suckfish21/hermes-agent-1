@@ -7618,7 +7618,27 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
         # objective this task rolls up into and can flag if their work
         # drifts from the objective's intent. Omitted when unlinked —
         # routine maintenance tasks don't need this header.
-        lines.append(f"Objective: {task.objective_id}")
+        #
+        # F1b: when we can resolve the title from a nearby
+        # ``objectives.yaml``, surface it inline so the worker doesn't
+        # need a second hop to the OKR layer. Soft-failures (file
+        # missing, malformed YAML, OBJ-NNN not present) fall back to
+        # the id-only form with a ``(title unresolved)`` marker so the
+        # worker still sees the link without a second lookup.
+        from hermes_cli import okr_loader
+
+        anchor = task.workspace_path if task.workspace_path else None
+        try:
+            title = okr_loader.resolve_objective_title(task.objective_id, anchor=anchor)
+        except Exception:
+            # Defence in depth — the resolver is documented as
+            # soft-fail, but never let an enrichment helper escalate
+            # into a context-build failure.
+            title = None
+        if title:
+            lines.append(f"Objective: {task.objective_id} — {title}")
+        else:
+            lines.append(f"Objective: {task.objective_id} (title unresolved)")
     lines.append(f"Workspace: {task.workspace_kind} @ {task.workspace_path or '(unresolved)'}")
     if task.max_runtime_seconds is not None:
         terminal_timeout = _worker_terminal_timeout_env(

@@ -4766,3 +4766,203 @@ def test_bare_connect_does_not_close_on_context_exit(tmp_path):
     # Still usable after with-block exit (the leak).
     conn.execute("SELECT 1").fetchone()
     conn.close()  # explicit close to avoid leaking THIS test
+
+
+# ---------------------------------------------------------------------------
+# OKR title resolution in build_worker_context (F1b: t_e16c1dfb)
+# ---------------------------------------------------------------------------
+#
+# A task with ``objective_id=OBJ-NNN`` should print the title next to the
+# id in the worker context. Three cases:
+#   1. objectives.yaml exists and contains the id -> "Objective: OBJ-001 — <title>"
+#   2. objectives.yaml is missing or OBJ-NNN isn't in it -> "Objective: OBJ-001 (title unresolved)"
+#   3. objective_id is NULL -> the line is omitted entirely (no behaviour change)
+#
+# The loader caches parsed files in module state; tests must reset that
+# cache between cases so a previous run's walk doesn't satisfy a later
+# assertion.
+
+import importlib
+import textwrap
+from hermes_cli import okr_loader  # noqa: E402  (appended section)
+
+
+def _write_objectives(anchor: Path, body: str) -> Path:
+    """Drop an objectives.yaml at ``anchor`` (the walk will find it)."""
+    target = anchor / "objectives.yaml"
+    target.write_text(textwrap.dedent(body), encoding="utf-8")
+    return target
+
+
+def test_build_worker_context_surfaces_okr_title_when_resolvable(kanban_home, tmp_path):
+    """Linked task with a resolvable title gets the em-dash form."""
+    okr_loader.clear_cache()
+    project = tmp_path / "venture"
+    project.mkdir()
+    _write_objectives(
+        project,
+        """\
+        objectives:
+          - id: OBJ-001
+            title: Ship post-build gate reviews end-to-end
+            deadline: 2026-09-30
+            status: active
+            key_results: []
+        """,
+    )
+
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="F1b wiring",
+            assignee="code-craftsman",
+            workspace_kind="dir",
+            workspace_path=str(project / "ws"),
+            objective_id="OBJ-001",
+        )
+        ctx = kb.build_worker_context(conn, tid)
+
+    assert "Objective: OBJ-001 — Ship post-build gate reviews end-to-end" in ctx, (
+        f"expected resolved title in context, got:\n{ctx}"
+    )
+    # And the unresolved marker must NOT be present.
+    assert "title unresolved" not in ctx
+
+
+def test_build_worker_context_marks_title_unresolved_when_yaml_missing(kanban_home, tmp_path):
+    """Linked task whose workspace has no objectives.yaml gets the fallback."""
+    okr_loader.clear_cache()
+    project = tmp_path / "no_yaml_here"
+    project.mkdir()
+    # Deliberately: no objectives.yaml written. The walk goes upward through
+    # tmp_path and eventually hits filesystem root, finding nothing.
+
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="no yaml",
+            assignee="code-craftsman",
+            workspace_kind="dir",
+            workspace_path=str(project / "ws"),
+            objective_id="OBJ-042",
+        )
+        ctx = kb.build_worker_context(conn, tid)
+
+    assert "Objective: OBJ-042 (title unresolved)" in ctx, (
+        f"expected unresolved marker, got:\n{ctx}"
+    )
+    # No em-dash form: the resolver found nothing.
+    assert "— " not in ctx.split("Objective:")[1].splitlines()[0]
+
+
+def test_build_worker_context_marks_title_unresolved_when_obj_absent(kanban_home, tmp_path):
+    """Linked task whose yaml exists but doesn't contain the id -> fallback."""
+    okr_loader.clear_cache()
+    project = tmp_path / "wrong_obj"
+    project.mkdir()
+    _write_objectives(
+        project,
+        """\
+        objectives:
+          - id: OBJ-999
+            title: Different objective entirely
+            deadline: 2026-12-31
+            status: active
+            key_results: []
+        """,
+    )
+
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="mismatched obj",
+            assignee="code-craftsman",
+            workspace_kind="dir",
+            workspace_path=str(project / "ws"),
+            objective_id="OBJ-001",
+        )
+        ctx = kb.build_worker_context(conn, tid)
+
+    assert "Objective: OBJ-001 (title unresolved)" in ctx, (
+        f"expected unresolved marker for missing id, got:\n{ctx}"
+    )
+
+
+def test_build_worker_context_omits_objective_line_when_unlinked(kanban_home):
+    """Unlinked tasks (objective_id NULL) must NOT print the line at all —
+
+    preserves the F1 contract: routine tasks without an OKR shouldn't get
+    a confusing "title unresolved" marker.
+    """
+    okr_loader.clear_cache()
+    with kb.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="routine maintenance",
+            assignee="code-craftsman",
+        )
+        ctx = kb.build_worker_context(conn, tid)
+
+    assert "Objective:" not in ctx, (
+        f"unlinked task must not print an Objective line, got:\n{ctx}"
+    )
+
+
+def test_okr_loader_handles_malformed_yaml_softly(kanban_home, tmp_path):
+    """A broken yaml must NOT raise — the resolver soft-fails to {}."""
+    okr_loader.clear_cache()
+    project = tmp_path / "broken"
+    project.mkdir()
+    (project / "objectives.yaml").write_text(
+        "objectives: [this is: not valid: yaml at all", encoding="utf-8"
+    )
+
+    # Returns None (or empty title) — never raises.
+    result = okr_loader.resolve_objective_title("OBJ-001", anchor=project)
+    assert result is None
+
+
+def test_okr_loader_returns_none_for_empty_id(kanban_home):
+    """No id = no work = None, no filesystem walk."""
+    okr_loader.clear_cache()
+    assert okr_loader.resolve_objective_title(None) is None
+    assert okr_loader.resolve_objective_title("") is None
+    assert okr_loader.resolve_objective_title("   ") is None
+
+
+def test_okr_loader_prefers_nearest_yaml(tmp_path):
+    """When the walk finds two yaml files, the deeper one wins for shared ids."""
+    okr_loader.clear_cache()
+    # Parent yaml: OBJ-001 -> "parent title"
+    parent = tmp_path / "project"
+    parent.mkdir()
+    _write_objectives(
+        parent,
+        """\
+        objectives:
+          - id: OBJ-001
+            title: parent title
+            deadline: 2026-09-30
+            status: active
+            key_results: []
+        """,
+    )
+    # Child yaml: OBJ-001 -> "child title" (overrides)
+    child = parent / "subproject"
+    child.mkdir()
+    _write_objectives(
+        child,
+        """\
+        objectives:
+          - id: OBJ-001
+            title: child title
+            deadline: 2026-09-30
+            status: active
+            key_results: []
+        """,
+    )
+
+    resolved = okr_loader.resolve_objective_title("OBJ-001", anchor=child)
+    assert resolved == "child title", (
+        f"expected nearest yaml to win, got {resolved!r}"
+    )
