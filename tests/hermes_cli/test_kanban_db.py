@@ -4224,6 +4224,234 @@ def test_init_db_allows_missing_then_healthy(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Auto-recover from corruption (t_f49696d0, 2026-07-01)
+# ---------------------------------------------------------------------------
+
+def _write_healthy_kanban_db(path: Path, *, n_tasks: int = 25) -> None:
+    """Stand up a real kanban DB with N tasks so corruption tests can
+    verify that recovered data survives, not just integrity_check ok.
+
+    Task strings are padded to ~120 bytes so the tasks table actually
+    grows large enough to span multiple b-tree pages. A 25-task DB
+    fits in one page, which means truncating the tail doesn't trigger
+    any corruption (the surviving page is still self-consistent).
+    """
+    kb.init_db(db_path=path)
+    with kb.connect(db_path=path) as conn:
+        for i in range(n_tasks):
+            kb.create_task(conn, title=f"task-{i}-{'x' * 120}")
+
+
+def _truncate_tail_pages(path: Path, pages: int = 3) -> int:
+    """Truncate ``pages`` SQLite pages off the end of ``path``.
+
+    This is the canonical torn-write shape we see in production: a
+    WAL-flush checkpoint loses the trailing pages (the most-recently
+    written ones, which contain the latest b-tree splits). The file
+    stays a valid SQLite database up to the truncation point — only
+    the missing pages make ``PRAGMA integrity_check`` fail with
+    ``database disk image is malformed``.
+    """
+    with path.open("rb") as f:
+        header = f.read(100)
+    import struct
+    page_size = struct.unpack(">H", header[16:18])[0]
+    if page_size == 0:
+        page_size = 4096
+    original = path.stat().st_size
+    target = original - page_size * pages
+    if target <= 0:
+        target = page_size  # leave at least the header page
+    with path.open("r+b") as f:
+        f.truncate(target)
+    return target
+
+
+def test_auto_recover_salvages_truncated_db(tmp_path):
+    """Realistic torn-write corruption must auto-recover, not raise.
+
+    Regression for t_f49696d0 (2026-07-01): under 6+ concurrent MCP
+    workers, the legacy totumrun board re-corrupted every ~60s with
+    ``PRAGMA integrity_check`` reporting missing pages. The previous
+    fix path (manual ``sqlite3 .recover`` → swap) had to be done by
+    hand each time. After this change, the integrity guard runs that
+    same recipe automatically; the operator only sees a warning line
+    in the gateway log.
+
+    Simulates the same incident shape by creating a healthy kanban
+    DB with N tasks, truncating the last 3 pages off the end, and
+    asserting that ``_guard_existing_db_is_healthy`` returns
+    silently (auto-recovered) rather than raising
+    ``KanbanDbCorruptError``. The recovered file passes
+    integrity_check and preserves all the task data that lived on
+    the surviving pages.
+    """
+    db_path = tmp_path / "kanban.db"
+    _write_healthy_kanban_db(db_path, n_tasks=2000)
+    pre_size = db_path.stat().st_size
+
+    # Sanity: the healthy DB passes integrity_check and has the data.
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    with kb.connect(db_path=db_path) as conn:
+        pre_tasks = kb.list_tasks(conn)
+    assert len(pre_tasks) == 2000
+
+    # Tear the file: lose the last 5 pages of b-tree. 3 pages wasn't
+    # enough on a freshly-initialized DB (the b-tree still fits in
+    # the surviving pages) — 5 pages is reliably corrupting on the
+    # task-strings-padded schema above.
+    _truncate_tail_pages(db_path, pages=5)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+    # The guard should auto-recover, NOT raise.
+    kb._guard_existing_db_is_healthy(db_path)
+
+    # And the resulting DB is openable, integrity-clean, and the
+    # surviving tasks are queryable. Some recent tasks may be lost
+    # because they lived on the truncated pages — that's the
+    # expected .recover semantics, not a bug in the auto-recover
+    # path.
+    with kb.connect(db_path=db_path) as conn:
+        check = conn.execute("PRAGMA integrity_check").fetchone()
+        assert (check[0] or "").lower() == "ok"
+        post_tasks = kb.list_tasks(conn)
+    assert 0 < len(post_tasks) <= 2000, (
+        f"recovered DB should retain some tasks; got {len(post_tasks)}"
+    )
+    # The post-recovery file is a NEW SQLite file (not the truncated
+    # original). Its size differs from the truncated pre-state but
+    # need not match the healthy pre-state — .recover produces a
+    # best-case reconstruction.
+    assert db_path.stat().st_size > 0
+
+
+def test_auto_recover_preserves_forensic_backup(tmp_path):
+    """The original torn bytes must remain on disk for root-cause work.
+
+    Auto-recovery swaps the recovered file in over the corrupt one,
+    but the .corrupt.<hash>.bak snapshot is the only place the torn
+    bytes survive after the swap. If the auto-recover path removes
+    the backup, the operator loses the forensic trail for the
+    incident that triggered the recovery.
+    """
+    db_path = tmp_path / "kanban.db"
+    _write_healthy_kanban_db(db_path, n_tasks=2000)
+    original = db_path.read_bytes()
+
+    _truncate_tail_pages(db_path, pages=5)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+    kb._guard_existing_db_is_healthy(db_path)
+
+    # At least one .corrupt.*.bak should exist; its contents are the
+    # torn bytes (truncated, but recognizably a SQLite file).
+    backups = list(tmp_path.glob("kanban.db.corrupt.*.bak"))
+    assert backups, "auto-recover deleted the forensic backup"
+    for backup in backups:
+        assert backup.exists()
+        # Backup is the truncated file, not the original — proves we
+        # backed up BEFORE swapping in the recovered DB.
+        assert len(backup.read_bytes()) < len(original)
+
+
+def test_auto_recover_does_not_swallow_unrecoverable_corruption(tmp_path):
+    """Synthetic random-byte corruption must STILL raise — recovery
+    must not become a foot-gun that hides true data loss.
+
+    Regression for the trust invariant: the existing tests
+    (``test_init_db_refuses_corrupt_existing_file``,
+    ``test_connect_refuses_corrupt_existing_file``,
+    ``test_repeated_corrupt_open_reuses_single_backup``) prove that
+    garbage-bytes corruption raises ``KanbanDbCorruptError``. The
+    auto-recover path is additive — it kicks in only when
+    ``.recover`` actually produces a clean file. Random bytes yield
+    empty/nonsensical ``.recover`` output, so the guard must fall
+    through to the original raise path.
+    """
+    db_path = tmp_path / "kanban.db"
+    _write_corrupt_db(db_path)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+    with pytest.raises(kb.KanbanDbCorruptError):
+        kb.connect(db_path=db_path)
+
+
+def test_auto_recover_logs_warning(tmp_path, caplog):
+    """The auto-recovery event must surface in the gateway log so the
+    operator can correlate incidents to board activity.
+
+    Without a log line, auto-recovery is silent — the board appears
+    healthy but the operator has no way to know the underlying
+    write race is still happening. The warning includes the backup
+    path so the operator can inspect the torn bytes if needed.
+    """
+    db_path = tmp_path / "kanban.db"
+    _write_healthy_kanban_db(db_path, n_tasks=2000)
+    _truncate_tail_pages(db_path, pages=5)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+    import logging
+    caplog.set_level(logging.WARNING, logger="hermes_cli.kanban_db")
+    kb._guard_existing_db_is_healthy(db_path)
+
+    warnings = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and "auto-recovered" in r.message
+    ]
+    assert warnings, "no auto-recover warning logged"
+    assert str(db_path) in warnings[0].message
+    assert "t_f49696d0" in warnings[0].message
+
+
+def test_auto_recover_cleans_temp_files_on_failure(tmp_path, monkeypatch):
+    """When ``.recover`` fails, the staging ``.recovered.*.tmp`` file
+    must not leak on disk.
+
+    A failed recovery must leave the corrupt DB intact and the
+    parent directory free of the staging ``.recovered.*.tmp`` file.
+    Otherwise a high-corruption-rate board could fill its parent
+    directory with staging debris in minutes. (We no longer use a
+    separate SQL staging file — the .recover output is piped
+    directly via stdin, so there is only one staging artifact to
+    clean up.)
+    """
+    db_path = tmp_path / "kanban.db"
+    _write_healthy_kanban_db(db_path, n_tasks=2000)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+    # Force the recovery to fail at the integrity-check stage (stage
+    # 3) by monkey-patching ``_sqlite_connect`` so the probe on the
+    # recovered file raises. This is a realistic failure shape — a
+    # partially-written recovered file can confuse the python sqlite3
+    # module even when the CLI subprocess succeeded.
+    real_connect = kb._sqlite_connect
+    fail_calls = {"count": 0}
+
+    def failing_connect(path):
+        # Fail only on the recovered staging file; let the original
+        # corrupt file connect (the guard needs to see corruption
+        # to enter the recovery branch in the first place).
+        if ".recovered." in str(path):
+            fail_calls["count"] += 1
+            raise sqlite3.DatabaseError("simulated probe failure")
+        return real_connect(path)
+
+    monkeypatch.setattr(kb, "_sqlite_connect", failing_connect)
+
+    # Craft a torn DB and run the guard. Must raise KanbanDbCorruptError
+    # because the staged recovery fails at the integrity-check stage.
+    _truncate_tail_pages(db_path, pages=5)
+    with pytest.raises(kb.KanbanDbCorruptError):
+        kb._guard_existing_db_is_healthy(db_path)
+    assert fail_calls["count"] >= 1, "failing_connect was not exercised"
+
+    # The guard raised (expected). No .recovered.*.tmp should remain
+    # on disk — the cleanup branch ran on the probe failure.
+    leaked_tmp = list(tmp_path.glob(".kanban.db.recovered.*.tmp"))
+    assert not leaked_tmp, f"staging DB leaked: {leaked_tmp}"
+
+
+# ---------------------------------------------------------------------------
 # First-use tip for scratch workspaces
 # ---------------------------------------------------------------------------
 

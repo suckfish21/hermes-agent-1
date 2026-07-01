@@ -1256,6 +1256,165 @@ def bulk_update(payload: BulkTaskBody, board: Optional[str] = Query(None)):
 
 
 # ---------------------------------------------------------------------------
+# Needs-operator queue — surfaces tasks whose most recent blocked event
+# is awaiting an operator decision (A/B/C, sign-off, confirmation). Built
+# per the cluster-3 fix-card (t_eb8dacdb) so operator @Suckf1sh can see
+# their action queue in one place instead of having to read card comment
+# threads. Visibility only — does NOT auto-resolve any task.
+#
+# Detection matches the cluster_3 bucket of scripts/kanban_block_cluster.py:
+# the latest task_events.kind='blocked' payload's ``reason`` lower-matches
+# one of the operator-decision keywords. ``block_kind='needs_input'`` is
+# broader than this filter (covers WAGS review gates too), so we use the
+# stricter reason-text match to keep the queue tight.
+#
+# The 200-char ``decision_summary`` is the first 200 chars of the reason
+# — enough to show the A/B/C menu or a link to the plan without forcing
+# the dashboard to do a follow-up ``/tasks/{id}`` fetch for every row.
+# ---------------------------------------------------------------------------
+
+_NEEDS_OPERATOR_REASON_KEYWORDS: tuple[str, ...] = (
+    "operator decision",
+    "operator sign-off",
+    "operator choice",
+    "operator path",
+    "needs operator",
+    "operator confirmation",
+)
+
+
+def _task_is_needs_operator(conn, task_row) -> tuple[bool, str, int, int]:
+    """Return (matches, reason, blocked_at_epoch, event_id) for one task.
+
+    The latest ``blocked`` event for this task is fetched by hand rather
+    than via the diagnostics engine because the cluster-3 detection is
+    precise substring matching against ``payload.reason`` — the
+    diagnostics engine is broader (rule-based, severity-ranked, covers
+    crashes / spawn_failures / wags_plateau too). Reusing it would
+    either require a new severity tier or a new rule family, both of
+    which the AC explicitly rejects ("This card is visibility only").
+    """
+    row = conn.execute(
+        """
+        SELECT id, payload, created_at
+        FROM task_events
+        WHERE task_id = ? AND kind = 'blocked'
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (task_row["id"],),
+    ).fetchone()
+    if not row or not row["payload"]:
+        return (False, "", 0, 0)
+    try:
+        payload = json.loads(row["payload"]) or {}
+    except (TypeError, ValueError):
+        return (False, "", 0, 0)
+    reason = (payload.get("reason") or "").strip()
+    if not reason:
+        return (False, "", 0, 0)
+    lowered = reason.lower()
+    for kw in _NEEDS_OPERATOR_REASON_KEYWORDS:
+        if kw in lowered:
+            return (True, reason, int(row["created_at"]), int(row["id"]))
+    return (False, "", 0, 0)
+
+
+@router.get("/blocked/needs-operator")
+def list_needs_operator(
+    board: Optional[str] = Query(None, description="Kanban board slug (omit for current)"),
+    statuses: Optional[str] = Query(
+        None,
+        description="Comma-separated task statuses to include. Default: 'blocked,ready,todo,running'. "
+                    "Tasks in 'done' / 'archived' / 'review' are excluded unless explicitly listed.",
+    ),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    """Return every task on the board whose latest blocked event is awaiting an operator decision.
+
+    Response shape::
+
+        {
+          "count": 4,
+          "now": 1782936042,
+          "items": [
+            {
+              "task_id": "t_e8a06103",
+              "title": "[operator-decision] floorless + businos — ...",
+              "status": "blocked",
+              "assignee": "code-craftsman",
+              "blocked_at": 1782932592,
+              "days_blocked": 0.4,
+              "decision_summary": "Operator decision needed on 2 dispositions ...",
+              "last_event_id": 12345
+            },
+            ...
+          ]
+        }
+
+    Sorted ``blocked_at`` ascending (oldest first) so the operator's
+    oldest pending decisions float to the top of the dashboard tab and
+    the weekly Telegram digest's "top 5 by age" list comes from a single
+    sorted slice.
+
+    Tasks that have been unblocked (``status='done'``, ``archived``,
+    ``review``) but whose most-recent ``blocked`` event still matches
+    the keywords are EXCLUDED by default. The ``statuses`` query param
+    overrides that — pass ``?statuses=done,archived`` for an
+    "ever-blocked-on-operator" history view.
+    """
+    board = _resolve_board(board)
+    now = int(time.time())
+    if statuses:
+        status_list = [s.strip() for s in statuses.split(",") if s.strip()]
+    else:
+        status_list = ["blocked", "ready", "todo", "running"]
+    if not status_list:
+        status_list = ["blocked", "ready", "todo", "running"]
+
+    placeholders = ",".join(["?"] * len(status_list))
+    conn = _conn(board=board)
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT id, title, status, assignee, created_at
+            FROM tasks
+            WHERE status IN ({placeholders})
+            ORDER BY created_at DESC
+            """,
+            tuple(status_list),
+        ).fetchall()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            matches, reason, blocked_at, event_id = _task_is_needs_operator(conn, r)
+            if not matches:
+                continue
+            summary = reason if len(reason) <= _CARD_SUMMARY_PREVIEW_CHARS else reason[:_CARD_SUMMARY_PREVIEW_CHARS - 1] + "\u2026"
+            days_blocked = (now - blocked_at) / 86400.0 if blocked_at else 0.0
+            items.append({
+                "task_id": r["id"],
+                "title": r["title"],
+                "status": r["status"],
+                "assignee": r["assignee"],
+                "blocked_at": blocked_at,
+                "days_blocked": round(days_blocked, 2),
+                "decision_summary": summary,
+                "last_event_id": event_id,
+            })
+        # Oldest-blocked first so the operator sees the longest-pending
+        # decisions at the top. Stable secondary sort by task_id so two
+        # tasks with identical blocked_at (rare but possible if the
+        # dispatcher batched multiple blocks in the same tick) render
+        # in a deterministic order.
+        items.sort(key=lambda x: (x["blocked_at"], x["task_id"]))
+        if len(items) > limit:
+            items = items[:limit]
+        return {"count": len(items), "now": now, "items": items}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
 # Diagnostics — fleet-wide distress signals (hallucinations, crashes,
 # spawn failures, stuck-blocked). See hermes_cli.kanban_diagnostics for
 # the rule engine.
