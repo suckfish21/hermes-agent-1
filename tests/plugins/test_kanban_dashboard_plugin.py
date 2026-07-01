@@ -8,6 +8,7 @@ REST surface without spinning up the whole dashboard.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -2265,3 +2266,190 @@ def test_dashboard_failed_card_highlight_class_exists():
     assert "hermes-kanban-card--failed" in js
     assert "hermes-kanban-card--failed" in css
     assert "failedIds" in js
+
+
+# ---------------------------------------------------------------------------
+# Needs-operator queue endpoint (/api/plugins/kanban/blocked/needs-operator)
+# Cluster-3 fix-card t_eb8dacdb. Surfaces tasks whose latest blocked event
+# is awaiting an operator decision. Visibility only — does not mutate.
+# ---------------------------------------------------------------------------
+
+def test_needs_operator_endpoint_empty_for_clean_board(client):
+    """A board with no blocked tasks returns count=0 and an empty items list."""
+    r = client.get("/api/plugins/kanban/blocked/needs-operator")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["count"] == 0
+    assert data["items"] == []
+    assert "now" in data  # epoch returned for the dashboard to compute ages
+
+
+def test_needs_operator_endpoint_surfaces_keyword_blocked_tasks(client):
+    """Tasks whose latest blocked event reason matches the operator-decision
+    keywords show up with all five AC-required fields: task_id, title,
+    days_blocked, decision_summary (200 chars), and status."""
+    conn = kb.connect()
+    try:
+        # Three tasks: one with operator-decision reason (should match),
+        # one with WAGS review-required reason (should NOT match), and one
+        # unblocked (should NOT match by default).
+        t1 = kb.create_task(conn, title="needs op decision A", assignee="code-craftsman")
+        t2 = kb.create_task(conn, title="review gate (not op)", assignee="code-craftsman")
+        t3 = kb.create_task(conn, title="done (excluded by default)", assignee="code-craftsman")
+        # Move them to the right status for the test — t1/t2 are
+        # 'blocked' (the canonical state for an active block), t3 is
+        # 'done' (should be excluded by default).
+        conn.execute("UPDATE tasks SET status='blocked' WHERE id IN (?, ?)", (t1, t2))
+        # Block all three with their latest blocked event
+        conn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "VALUES (?, 'blocked', ?, ?)",
+            (t1, json.dumps({"reason": "Operator decision needed on path A vs B."}), int(time.time()) - 86400),
+        )
+        conn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "VALUES (?, 'blocked', ?, ?)",
+            (t2, json.dumps({"reason": "review-required: wags flagged a WIP gap"}), int(time.time())),
+        )
+        conn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "VALUES (?, 'blocked', ?, ?)",
+            (t3, json.dumps({"reason": "operator sign-off required before archive"}), int(time.time()) - 172800),
+        )
+        # Mark t3 done; it has a matching reason but status=done, so by
+        # default it must be excluded.
+        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (t3,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.get("/api/plugins/kanban/blocked/needs-operator")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["count"] == 1
+    item = data["items"][0]
+    assert item["task_id"] == t1
+    assert item["title"] == "needs op decision A"
+    assert item["status"] == "blocked"
+    # decision_summary is the reason, possibly truncated with ellipsis
+    assert "operator decision" in item["decision_summary"].lower()
+    assert len(item["decision_summary"]) <= 201  # 200 chars + 1 ellipsis
+    # days_blocked is a float >= 0
+    assert isinstance(item["days_blocked"], (int, float))
+    assert item["days_blocked"] >= 0
+    assert "last_event_id" in item
+
+
+def test_needs_operator_endpoint_includes_done_with_statuses_param(client):
+    """Passing ?statuses=done,archived includes tasks whose status has
+    moved past 'blocked' but whose latest blocked event still matches —
+    the history view."""
+    conn = kb.connect()
+    try:
+        t = kb.create_task(conn, title="decided in retrospect", assignee="code-craftsman")
+        conn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "VALUES (?, 'blocked', ?, ?)",
+            (t, json.dumps({"reason": "operator decision on cert path"}), int(time.time()) - 86400),
+        )
+        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (t,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Default excludes done.
+    r = client.get("/api/plugins/kanban/blocked/needs-operator")
+    assert r.json()["count"] == 0
+
+    # ?statuses=done includes it.
+    r = client.get("/api/plugins/kanban/blocked/needs-operator?statuses=done")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["count"] == 1
+    assert data["items"][0]["task_id"] == t
+
+
+def test_needs_operator_endpoint_sorted_oldest_first(client):
+    """Items are returned oldest-blocked first so the operator's
+    longest-pending decisions float to the top of the dashboard tab
+    and the weekly digest's 'top 5 by age' slice is just [:5]."""
+    conn = kb.connect()
+    try:
+        # Three operator-decision blocks at three different times.
+        now = int(time.time())
+        oldest = kb.create_task(conn, title="oldest", assignee="x")
+        middle = kb.create_task(conn, title="middle", assignee="x")
+        newest = kb.create_task(conn, title="newest", assignee="x")
+        for tid, ts in [(oldest, now - 5*86400), (middle, now - 2*86400), (newest, now - 3600)]:
+            conn.execute(
+                "INSERT INTO task_events (task_id, kind, payload, created_at) "
+                "VALUES (?, 'blocked', ?, ?)",
+                (tid, json.dumps({"reason": "operator decision pending"}), ts),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.get("/api/plugins/kanban/blocked/needs-operator")
+    data = r.json()
+    assert data["count"] == 3
+    titles_in_order = [it["title"] for it in data["items"]]
+    assert titles_in_order == ["oldest", "middle", "newest"]
+
+
+def test_needs_operator_endpoint_ignores_non_matching_reasons(client):
+    """A task whose latest blocked event is e.g. a WAGS review-required
+    gate, a crash, an empty-spec placeholder — none of these are
+    operator decisions and must be filtered out."""
+    conn = kb.connect()
+    try:
+        t = kb.create_task(conn, title="WAGS gate, not operator", assignee="x")
+        conn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "VALUES (?, 'blocked', ?, ?)",
+            (t, json.dumps({"reason": "review-required: wags flagged an issue"}), int(time.time())),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.get("/api/plugins/kanban/blocked/needs-operator")
+    assert r.json()["count"] == 0
+
+
+def test_dashboard_dist_has_needs_operator_view_and_button():
+    """Frontend wiring: the dashboard bundle must contain the new view
+    component, the toolbar toggle, the view-mode state, and the count
+    fetch. If any of these go missing, the AC #2 'Dashboard tab renders
+    without breaking existing tabs' will silently fail in production."""
+    repo_root = Path(__file__).resolve().parents[2]
+    dist = (repo_root / "plugins" / "kanban" / "dashboard" / "dist" / "index.js").read_text()
+
+    # Component definition
+    assert "function NeedsOperatorView" in dist
+    # View-mode state + toggle
+    assert "setViewMode" in dist
+    assert 'useState("board")' in dist
+    # Toolbar toggle button text
+    assert "Needs @Suckf1sh" in dist
+    # Endpoint URL the view fetches
+    assert "${API}/blocked/needs-operator" in dist
+    # The Decide button + decision_summary field are wired
+    assert "decision_summary" in dist
+    assert "Decide" in dist
+
+
+def test_dashboard_dist_does_not_break_existing_tabs():
+    """Sanity: the existing BoardColumns / BoardToolbar / TaskDrawer
+    components are still rendered unchanged when viewMode === 'board'.
+    The conditional render must be the ONLY place that changes."""
+    repo_root = Path(__file__).resolve().parents[2]
+    dist = (repo_root / "plugins" / "kanban" / "dashboard" / "dist" / "index.js").read_text()
+
+    # Existing anchors must still be present.
+    assert "function BoardColumns" in dist
+    assert "function BoardToolbar" in dist
+    assert "function TaskDrawer" in dist
+    # The view-mode conditional must wrap BoardColumns, not remove it.
+    assert 'viewMode === "needs-operator"' in dist
+    assert "h(BoardColumns, {" in dist

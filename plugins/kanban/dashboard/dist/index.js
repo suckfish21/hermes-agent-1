@@ -530,6 +530,14 @@
     const [laneByProfile, setLaneByProfile] = useState(true);
     const [configApplied, setConfigApplied] = useState(false);
 
+    // View-mode toggle. Default "board" preserves the existing
+    // kanban-column layout. "needs-operator" swaps the main panel for
+    // the cluster-3 operator-decision queue (t_eb8dacdb). The toolbar
+    // button shows the count next to "Needs @Suckf1sh" so the
+    // operator can see the queue size without switching views.
+    const [viewMode, setViewMode] = useState("board");
+    const [needsOperatorCount, setNeedsOperatorCount] = useState(null);
+
     const [selectedTaskId, setSelectedTaskId] = useState(null);
     const [selectedIds, setSelectedIds] = useState(() => new Set());
     const [lastSelectedId, setLastSelectedId] = useState(null);
@@ -623,6 +631,22 @@
         }
       };
     }, [loadBoard]);
+
+    // Refresh the needs-operator count independently of the main
+    // board. The toolbar badge needs the count even when the user is
+    // on the board view, so the count is fetched in parallel with
+    // loadBoard and re-fetched every 60s (cheap — endpoint is a single
+    // SELECT against task_events, no full board serialise).
+    const reloadNeedsOperatorCount = useCallback(function () {
+      SDK.fetchJSON(withBoard(`${API}/blocked/needs-operator`, board))
+        .then(function (data) { setNeedsOperatorCount((data && data.count) || 0); })
+        .catch(function () { setNeedsOperatorCount(0); });
+    }, [board]);
+    useEffect(function () {
+      reloadNeedsOperatorCount();
+      const id = setInterval(reloadNeedsOperatorCount, 60000);
+      return function () { clearInterval(id); };
+    }, [reloadNeedsOperatorCount]);
 
     // --- WebSocket ---------------------------------------------------------
     useEffect(function () {
@@ -1054,6 +1078,10 @@
           includeArchived, setIncludeArchived,
           laneByProfile, setLaneByProfile,
           search, setSearch,
+          viewMode, onToggleView: function () {
+            setViewMode(viewMode === "board" ? "needs-operator" : "board");
+          },
+          needsOperatorCount,
           onNudgeDispatch: function () {
             SDK.fetchJSON(withBoard(`${API}/dispatch?max=8`, board), { method: "POST" })
               .then(loadBoard)
@@ -1070,7 +1098,12 @@
          onDelete: deleteSelected,
        }) : null,
         error ? h("div", { className: "text-xs text-destructive px-2" }, error) : null,
-        h(BoardColumns, {
+        viewMode === "needs-operator"
+          ? h(NeedsOperatorView, {
+              board: board,
+              onOpenTask: setSelectedTaskId,
+            })
+          : h(BoardColumns, {
           board: filteredBoard,
           laneByProfile,
           selectedIds,
@@ -2065,6 +2098,18 @@
         tx(t, "lanesByProfile", "Lanes by profile"),
       ),
       h("div", { className: "flex-1" }),
+      // View-mode toggle: switches the main panel between the kanban
+      // columns and the "Needs @Suckf1sh" operator-decision queue
+      // (cluster-3 fix-card, t_eb8dacdb). Lives in the toolbar so the
+      // switch is one click and the count is visible at all times.
+      props.needsOperatorCount != null ? h(Button, {
+        onClick: props.onToggleView,
+        size: "sm",
+        variant: props.viewMode === "needs-operator" ? "default" : "outline",
+        title: "Tasks whose latest blocked event is awaiting an operator decision (A/B/C, sign-off, confirmation). Built per cluster-3 fix-card t_eb8dacdb.",
+      }, props.viewMode === "needs-operator"
+          ? `← Board (${props.needsOperatorCount} pending)`
+          : `Needs @Suckf1sh (${props.needsOperatorCount})`) : null,
       h(Button, {
         onClick: props.onNudgeDispatch,
         size: "sm",
@@ -2085,6 +2130,106 @@
         size: "sm",
         title: "Clear all active filters (search, tenant, assignee, archived).",
       }, tx(t, "clearFilters", "Clear filters")),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // NeedsOperatorView — operator-decision queue, surfaces tasks whose
+  // latest blocked event is awaiting @Suckf1sh. Visibility only per
+  // t_eb8dacdb: clicking a row opens the existing task drawer (which
+  // carries the comment thread where the A/B/C decision is made).
+  // No auto-resolve, no inline decide button — the comment thread is
+  // the only place a real decision lives.
+  // -------------------------------------------------------------------------
+
+  function NeedsOperatorView(props) {
+    const { t } = useI18n();
+    const [items, setItems] = useState(null);   // null = loading, [] = loaded
+    const [error, setError] = useState(null);
+
+    const reload = useCallback(function () {
+      setError(null);
+      SDK.fetchJSON(withBoard(`${API}/blocked/needs-operator`, props.board))
+        .then(function (data) { setItems((data && data.items) || []); })
+        .catch(function (e) { setError(String(e && e.message ? e.message : e)); setItems([]); });
+    }, [props.board]);
+
+    useEffect(function () {
+      reload();
+      const id = setInterval(reload, 30000);
+      return function () { clearInterval(id); };
+    }, [reload]);
+
+    if (error) {
+      return h("div", { className: "p-4 text-sm text-destructive" },
+        `Failed to load needs-operator queue: ${error}`);
+    }
+    if (items == null) {
+      return h("div", { className: "p-8 text-sm text-muted-foreground" },
+        "Loading @Suckf1sh queue…");
+    }
+    if (items.length === 0) {
+      return h(Card, null,
+        h(CardContent, { className: "p-6" },
+          h("div", { className: "text-sm font-medium" }, "No tasks awaiting operator decision."),
+          h("div", { className: "text-xs text-muted-foreground mt-1" },
+            "Cluster-3 (AWAITING_OPERATOR_DECISION) is currently empty. The next time a task is blocked on a real A/B/C question it will appear here."),
+        ),
+      );
+    }
+
+    return h("div", { className: "hermes-kanban-needs-operator flex flex-col gap-3 p-2" },
+      h("div", { className: "text-sm text-muted-foreground" },
+        `${items.length} task${items.length === 1 ? "" : "s"} awaiting an operator decision. ` +
+        `Sorted oldest-blocked first. Click a row to open the task and reply in the comment thread.`),
+      items.map(function (item) {
+        return h(Card, {
+          key: item.task_id,
+          className: "cursor-pointer hover:bg-accent/30 transition-colors",
+          onClick: function () { props.onOpenTask(item.task_id); },
+        },
+          h(CardContent, { className: "p-4 flex flex-col gap-2" },
+            h("div", { className: "flex items-start justify-between gap-3" },
+              h("div", { className: "flex flex-col gap-1 min-w-0" },
+                h("div", { className: "flex items-center gap-2" },
+                  h("span", { className: "font-mono text-xs text-muted-foreground" }, item.task_id),
+                  h(Badge, { variant: "outline" }, item.status),
+                  item.assignee ? h(Badge, { variant: "secondary" }, item.assignee) : null,
+                ),
+                h("div", { className: "font-medium text-sm truncate" }, item.title),
+              ),
+              h("div", { className: "flex flex-col items-end gap-1 shrink-0" },
+                h("div", { className: "text-xs text-muted-foreground" },
+                  item.days_blocked < 1
+                    ? `${Math.max(1, Math.round(item.days_blocked * 24))}h blocked`
+                    : `${item.days_blocked}d blocked`),
+                h("div", { className: "text-xs text-muted-foreground" },
+                  timeAgo ? timeAgo(item.blocked_at * 1000) : new Date(item.blocked_at * 1000).toISOString()),
+              ),
+            ),
+            h("div", { className: "text-xs text-muted-foreground line-clamp-3 whitespace-pre-wrap" },
+              item.decision_summary),
+            h("div", { className: "flex items-center gap-2 mt-1" },
+              h(Button, {
+                size: "sm",
+                variant: "default",
+                onClick: function (e) { e.stopPropagation(); props.onOpenTask(item.task_id); },
+                title: "Open the task drawer so you can reply in the comment thread with your A/B/C decision.",
+              }, "Decide"),
+              h(Button, {
+                size: "sm",
+                variant: "outline",
+                onClick: function (e) {
+                  e.stopPropagation();
+                  const url = `${window.location.origin}/kanban?task=${encodeURIComponent(item.task_id)}&board=${encodeURIComponent(props.board || "")}`;
+                  try { navigator.clipboard.writeText(url); } catch (_e) { /* ignore */ }
+                },
+                title: "Copy a deep link to this row.",
+              }, "Copy link"),
+            ),
+          ),
+        );
+      }),
     );
   }
 
