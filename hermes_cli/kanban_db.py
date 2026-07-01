@@ -1620,15 +1620,195 @@ def _backup_corrupt_db(path: Path) -> Optional[Path]:
     return candidate
 
 
+def _try_auto_recover(corrupt_path: Path, *, backup: Optional[Path]) -> bool:
+    """Best-effort salvage of a corrupt kanban DB via SQLite's ``.recover``.
+
+    The canonical incident shape (t_f49696d0, 2026-07-01) is a torn b-tree
+    page mid-write — ``PRAGMA integrity_check`` returns
+    ``Tree N page N: btreeInitPage() returns error code 11`` plus
+    ``never used page`` warnings. The page contents are missing but the
+    rest of the file is recoverable, and SQLite's own ``.recover``
+    command (run via the CLI shell) reliably produces a clean copy that
+    passes integrity_check. Without auto-recovery, the operator must
+    hand-run that three-step recipe every time the board corrupts —
+    which under 6+ concurrent MCP writers was once per minute on
+    2026-07-01, producing 9 corrupt backups in 10 minutes.
+
+    Behavior:
+
+    * Run ``sqlite3 <corrupt> .recover`` and pipe its stdout directly
+      into ``sqlite3 <recovered>`` (stdin — no shell, no temp SQL
+      file on disk). The recovered DB is opened and probed with the
+      same ``PRAGMA integrity_check`` the guard used on the original.
+    * If the recovered file passes integrity_check, atomically swap it
+      over the original (``os.replace`` is atomic on the same
+      filesystem), remove the WAL/SHM sidecars (they pointed at the
+      torn file), and return ``True``. ``_INITIALIZED_PATHS`` is NOT
+      touched here; :func:`connect` adds it after we return so the
+      just-recovered path is treated as freshly initialized.
+    * On any failure — ``.recover`` non-zero exit, recovered file
+      empty, recovered file still failing integrity_check, sqlite
+      refusing to open the recovered file — return ``False`` and leave
+      the corrupt file untouched. The caller still raises
+      :class:`KanbanDbCorruptError` so the operator's existing
+      remediation paths (manual recovery, archive-and-rebuild) keep
+      working.
+
+    Forensic preservation: ``backup`` is the path of the already-made
+    ``.corrupt.<hash>.bak`` copy. We do NOT remove it on success —
+    the operator may want to inspect the torn bytes after the
+    auto-recovery. We DO log a structured warning naming the backup
+    path so it can be found in the gateway log.
+
+    Sandbox note: this runs only against DBs the user's MCP toolset
+    already trusted enough to open (we are inside the
+    ``_guard_existing_db_is_healthy`` failure branch). The recovered
+    DB is written inside the original DB's parent directory (no
+    arbitrary temp dir) and confined to the same path-trust rules as
+    :func:`_backup_corrupt_db`.
+    """
+    parent = corrupt_path.parent
+    name = corrupt_path.name
+    # Temp name derived from the corrupt path only — no caller-supplied
+    # segments, so no traversal is possible (mirrors _backup_corrupt_db).
+    digest = hashlib.sha256(str(corrupt_path).encode("utf-8")).hexdigest()[:16]
+    recovered = parent / f".{name}.recovered.{digest}.tmp"
+    if recovered.parent != parent:
+        return False
+
+    import subprocess as _subprocess
+
+    # Stage 1: dump the recover SQL from the corrupt file. If the
+    # corrupt file is so badly torn that `.recover` itself errors,
+    # we cannot help — let the caller raise KanbanDbCorruptError.
+    try:
+        dump = _subprocess.run(
+            ["sqlite3", str(corrupt_path), ".recover"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, _subprocess.TimeoutExpired):
+        return False
+    if dump.returncode != 0:
+        return False
+    sql_text = dump.stdout
+    # `.recover` of an empty/unrecoverable file produces a header-only
+    # or empty SQL stream; refuse those rather than swap in an empty DB
+    # (which would pass integrity_check but contain zero tasks). The
+    # actual emitted SQL uses ``INSERT OR IGNORE INTO`` (with the
+    # ``OR IGNORE`` conflict resolution), so check for the table-creating
+    # statements OR any INSERT form, not strictly ``INSERT INTO``.
+    if "CREATE TABLE" not in sql_text and "INSERT" not in sql_text:
+        return False
+
+    # Stage 2: pipe the recovered SQL into a fresh DB via stdin. No
+    # shell, no temp SQL file on disk — the pipe is the IPC. This
+    # mirrors the operator's documented recovery recipe (open fresh
+    # DB, pipe recovered SQL in) without the extra filesystem
+    # hop and with no risk of SQL-quoting surprises from the SQL
+    # path.
+    try:
+        if recovered.exists():
+            recovered.unlink()
+        load = _subprocess.run(
+            ["sqlite3", str(recovered)],
+            input=sql_text,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, _subprocess.TimeoutExpired):
+        _safe_unlink(recovered)
+        return False
+    if load.returncode != 0:
+        _safe_unlink(recovered)
+        return False
+
+    # Stage 3: integrity_check on the recovered file. Same probe the
+    # guard used against the original — we want the same bar to pass.
+    try:
+        probe = _sqlite_connect(recovered)
+        try:
+            row = probe.execute("PRAGMA integrity_check").fetchone()
+        finally:
+            probe.close()
+    except sqlite3.DatabaseError:
+        _safe_unlink(recovered)
+        return False
+
+    if not row or (row[0] or "").lower() != "ok":
+        _safe_unlink(recovered)
+        return False
+
+    # Stage 4: atomic swap. Drop WAL/SHM sidecars first — they point
+    # at the torn original and would be misinterpreted by the next
+    # connect (would replay half-written transactions against the
+    # recovered DB). ``os.replace`` is atomic on the same filesystem,
+    # so a concurrent reader either sees the full corrupt file or the
+    # full recovered file, never a half-swapped state.
+    for suffix in ("-wal", "-shm"):
+        sidecar = parent / (name + suffix)
+        if sidecar.parent != parent:
+            continue
+        try:
+            if sidecar.exists():
+                sidecar.unlink()
+        except OSError:
+            pass
+    try:
+        os.replace(recovered, corrupt_path)
+    except OSError:
+        _safe_unlink(recovered)
+        return False
+
+    # Forensic trail: structured warning so the gateway log surfaces
+    # the recovery event with all the context needed to find the
+    # preserved corrupt bytes later.
+    backup_str = str(backup) if backup is not None else "<backup failed>"
+    _log.warning(
+        "kanban DB auto-recovered from corruption at %s "
+        "(corrupt bytes preserved at %s); root-cause investigation "
+        "still recommended — see t_f49696d0",
+        corrupt_path,
+        backup_str,
+    )
+    return True
+
+
+def _safe_unlink(path: Path) -> None:
+    """Best-effort unlink that swallows FileNotFoundError.
+
+    Used by :func:`_try_auto_recover` to clean up temp files on every
+    exit path; never raises.
+    """
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
 def _guard_existing_db_is_healthy(path: Path) -> None:
     """Run ``PRAGMA integrity_check`` on an existing non-empty DB file.
 
     Opens the probe in read/write mode so SQLite can recover or
     checkpoint a healthy WAL/hot-journal DB before we declare it
-    corrupt. If the file is malformed, copy it (and any WAL/SHM
-    sidecars) to a timestamped backup and raise
-    :class:`KanbanDbCorruptError` so callers cannot silently recreate
-    the schema on top of a damaged DB.
+    corrupt. If the file is malformed, the guard first attempts an
+    automatic best-effort salvage via SQLite's ``.recover`` (see
+    :func:`_try_auto_recover`); torn b-tree pages — the canonical
+    concurrent-MCP-writer corruption observed in t_f49696d0 —
+    recover cleanly that way, and the operator's manual three-step
+    ``sqlite3 .recover`` recipe is no longer required on every
+    corrupt write.
+
+    If salvage fails or the recovered file still fails
+    integrity_check, the file is copied (along with any WAL/SHM
+    sidecars) to a content-addressed backup and
+    :class:`KanbanDbCorruptError` is raised so callers cannot
+    silently recreate the schema on top of a damaged DB.
 
     Transient lock/busy errors (``sqlite3.OperationalError``) are NOT
     treated as corruption; they propagate raw so the caller sees a
@@ -1674,7 +1854,17 @@ def _guard_existing_db_is_healthy(path: Path) -> None:
         reason = f"sqlite refused to open file: {exc}"
     if reason is None:
         return
+    # Preserve forensic bytes BEFORE attempting recovery so the
+    # original torn file is always available for root-cause work,
+    # regardless of whether auto-recovery succeeds.
     backup = _backup_corrupt_db(resolved)
+    if _try_auto_recover(resolved, backup=backup):
+        # Recovery succeeded; mark the path as freshly initialized so
+        # the calling ``connect()`` runs the schema/migration pass on
+        # the swapped-in DB (which is a different file from the one
+        # whose header this process already saw).
+        _INITIALIZED_PATHS.discard(str(resolved))
+        return
     raise KanbanDbCorruptError(resolved, backup, reason)
 
 
